@@ -10,15 +10,17 @@ import { ServiceError } from './player.ts'
 
 type CommandValue = string | number | boolean
 
-/** The bundled player wins over a copy beside the executable, the dev checkout and PATH. */
+/** Finder supplies a minimal PATH, so prefer the bundled macOS executable and its adjacent libraries. */
 function mpvExecutable() {
   const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
   const portable = process.env.PORTABLE_EXECUTABLE_DIR
+  const mac = process.platform === 'darwin'
+  const executable = mac ? join('mpv.app', 'Contents', 'MacOS', 'mpv') : 'mpv.exe'
   const candidates = [
     process.env.CLOUDMUSIC_MPV,
-    portable ? join(portable, 'mpv', 'mpv.exe') : undefined,
-    resources ? join(resources, 'mpv', 'mpv.exe') : undefined,
-    join(dirname(fileURLToPath(import.meta.url)), '..', '.local', 'mpv', 'mpv.exe'),
+    portable ? join(portable, 'mpv', executable) : undefined,
+    resources ? join(resources, 'mpv', executable) : undefined,
+    join(dirname(fileURLToPath(import.meta.url)), '..', '.local', mac ? 'mpv-macos' : 'mpv', executable),
   ]
   return candidates.find((candidate): candidate is string => typeof candidate === 'string' && existsSync(candidate)) ?? 'mpv'
 }

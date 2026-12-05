@@ -1,6 +1,6 @@
 # cloudMusicSimple
 
-一个在 Windows 上本地运行的第三方网易云音乐桌面播放器。可以浏览每日推荐、红心曲目和收藏歌单，搜索歌曲，管理播放队列，并自定义背景图。
+一个在 Windows 和 Apple Silicon Mac 上本地运行的第三方网易云音乐桌面播放器。可以浏览每日推荐、红心曲目和收藏歌单，搜索歌曲，管理播放队列，并自定义背景图。
 
 > 本项目仅用于个人学习与研究。
 
@@ -39,6 +39,17 @@ npm run package        # 打包便携版与安装版到 release/
 ```
 
 `npm run package` 需要 `.local/mpv/` 里放好 mpv（它会被打进安装包），并会下载 Electron 运行时与 NSIS 工具。
+
+### Apple Silicon Mac
+
+在 macOS 15 或更高版本安装 Node.js 22.18+ 后执行：
+
+```sh
+npm ci
+npm run package:mac
+```
+
+构建脚本会下载并校验固定版本的 arm64 mpv，然后把播放器和动态库打进应用。在 `release/` 打开 DMG，将应用拖到「应用程序」后启动。源码开发可用 `sh scripts/prepare-mpv-mac.sh` 准备同一套 mpv，再运行 `npm run dev`。Mac 上的登录状态只保留到当前服务退出。
 
 ## 项目结构
 
@@ -81,7 +92,7 @@ THIRD-PARTY-NOTICES.md  发布包内第三方二进制的许可与来源
 
 ## 已知限制
 
-- 只支持 Windows：播放依赖 mpv，登录凭证依赖 Windows DPAPI。
+- Windows 通过 DPAPI 保存登录凭证。Mac 版使用随包附带的 arm64 mpv，重新启动后需再次扫码。
 - 需要网易云音乐账号；受版权或会员限制的曲目会标记为不可播放，试听曲目只播放上游标出的范围。
 - 社区接口不是官方接口，可用性取决于网易云服务的变化。
 

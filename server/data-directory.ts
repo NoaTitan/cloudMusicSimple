@@ -19,4 +19,6 @@ export const dataDirectory = override
   ? override
   : portable
     ? join(portable, 'data')
-    : join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'CloudMusicSimple')
+    : process.platform === 'darwin'
+      ? join(homedir(), 'Library', 'Application Support', 'CloudMusicSimple')
+      : join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'CloudMusicSimple')

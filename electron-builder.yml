@@ -8,19 +8,28 @@ files:
   - dist-electron/**/*
   - package.json
 extraResources:
-  - from: .local/mpv
-    to: mpv
-    filter:
-      - '**/*'
   - from: THIRD-PARTY-NOTICES.md
     to: mpv/THIRD-PARTY-NOTICES.md
   - from: assets/icon.png
     to: assets/icon.png
 win:
+  extraResources:
+    - from: .local/mpv
+      to: mpv
   icon: assets/icon.ico
   target:
     - portable
     - nsis
+mac:
+  # Local Apple Silicon builds use an ad-hoc identity and need no developer certificate.
+  identity: '-'
+  category: public.app-category.music
+  icon: assets/icon.png
+  minimumSystemVersion: '15.0'
+  target: dmg
+  extraResources:
+    - from: .local/mpv-macos/mpv.app
+      to: mpv/mpv.app
 portable:
   artifactName: CloudMusic Simple.exe
 nsis:
