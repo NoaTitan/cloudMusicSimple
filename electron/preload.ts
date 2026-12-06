@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 type WindowState = { maximized: boolean }
 
 contextBridge.exposeInMainWorld('desktopWindow', {
+  usesCustomTitleBar: process.platform !== 'darwin',
   minimize: () => ipcRenderer.send('window:minimize'),
   toggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
   close: () => ipcRenderer.send('window:close'),

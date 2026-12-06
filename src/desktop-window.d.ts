@@ -3,6 +3,7 @@ export {}
 declare global {
   interface Window {
     desktopWindow?: {
+      usesCustomTitleBar: boolean
       minimize(): void
       toggleMaximize(): void
       close(): void

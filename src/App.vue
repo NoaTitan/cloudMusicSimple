@@ -10,7 +10,7 @@ import { useMusic } from './store'
 import { accountTextSurfaces, applySurfaceTones, clearSurfaceTones, loadToneImage, type ToneImage } from './background-tone'
 
 const store = useMusic()
-const isDesktop = Boolean(window.desktopWindow)
+const usesCustomTitleBar = window.desktopWindow?.usesCustomTitleBar === true
 const route = useRoute()
 const router = useRouter()
 const search = ref('')
@@ -182,8 +182,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="shell" class="app-shell" :class="{ 'opaque-ui': store.preferences.opaque, 'reduced-motion': store.preferences.reducedMotion, 'desktop-shell': isDesktop, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.opaque ? 'dark' : 'light') : undefined" :style="shellStyle">
-    <TitleBar v-if="isDesktop" />
+  <div ref="shell" class="app-shell" :class="{ 'opaque-ui': store.preferences.opaque, 'reduced-motion': store.preferences.reducedMotion, 'desktop-shell': usesCustomTitleBar, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.opaque ? 'dark' : 'light') : undefined" :style="shellStyle">
+    <TitleBar v-if="usesCustomTitleBar" />
     <div v-if="navOpen && !immersive" class="nav-scrim" @click="navOpen = false"></div>
     <aside v-if="!immersive" id="app-sidebar" class="sidebar glass" :class="{ 'nav-open': navOpen }" @transitionend.self="updateResizedSidebar">
       <div class="brand">

@@ -135,7 +135,8 @@ function createWindow() {
     minHeight,
     title: 'CloudMusic Simple',
     backgroundColor: '#f4f4f6',
-    titleBarStyle: 'hidden',
+    // AppKit lays out the title and traffic lights together above the web content.
+    titleBarStyle: process.platform === 'darwin' ? 'default' : 'hidden',
     titleBarOverlay: false,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload },
   })
