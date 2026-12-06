@@ -18,6 +18,11 @@ extraResources:
     to: assets/icon.png
 win:
   icon: assets/icon.ico
+  # Keep English as Chromium's fallback when the system uses another language.
+  electronLanguages:
+    - zh-CN
+    - zh-TW
+    - en-US
   target:
     - nsis
 nsis:
