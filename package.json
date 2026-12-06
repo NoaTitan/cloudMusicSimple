@@ -1,6 +1,6 @@
 {
   "name": "cloud-music-simple",
-  "version": "0.1.0",
+  "version": "1.4.0",
   "description": "本地运行的 Vue 3 音乐播放器",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -9,7 +9,7 @@
     "check": "vue-tsc --noEmit",
     "build": "vue-tsc --noEmit && vite build",
     "build:desktop": "vue-tsc --noEmit && vite build --config vite.electron.config.ts",
-    "package": "npm run build:desktop && electron-builder --win portable nsis",
+    "package": "npm run build:desktop && electron-builder --win nsis",
     "package:mac": "install-electron && sh scripts/prepare-mpv-mac.sh && npm run build:desktop && electron-builder --mac dmg --arm64",
     "test": "node --test"
   },
@@ -19,11 +19,7 @@
   },
   "dependencies": {
     "@neteasecloudmusicapienhanced/api": "4.41.1",
-    "lucide-vue-next": "^0.577.0",
-    "pinia": "^4.1.0",
-    "qrcode": "^1.5.4",
-    "vue": "^3.5.47",
-    "vue-router": "^4.6.5"
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
@@ -31,9 +27,13 @@
     "@vitejs/plugin-vue": "^6.1.1",
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
+    "lucide-vue-next": "^0.577.0",
+    "pinia": "^4.1.0",
     "typescript": "^6.0.3",
     "vite": "^8.4.1",
     "vite-plugin-electron": "^1.2.0",
+    "vue": "^3.5.47",
+    "vue-router": "^4.6.5",
     "vue-tsc": "^3.3.14"
   },
   "private": true

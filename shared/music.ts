@@ -61,6 +61,18 @@ export interface PlaylistDetail extends TrackList {
   playlist: Playlist
 }
 
+export interface LyricLine {
+  timeMs?: number
+  text: string
+  /** Upstream translation matched to this line's playback time. */
+  translation?: string
+}
+
+export interface Lyrics {
+  lines: LyricLine[]
+  timed: boolean
+}
+
 export interface Session {
   status: 'signed-out' | 'authorizing' | 'ready' | 'expired'
   profile?: { name: string; avatar?: string }

@@ -1,7 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
-import { emptyPlayback, maxBackgroundBytes, playbackPosition, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type Preferences, type Session, type Song, type TrackList } from '../shared/music'
-import type { Lyrics } from '../shared/lyrics'
+import { emptyPlayback, maxBackgroundBytes, playbackPosition, type Lyrics, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type Preferences, type Session, type Song, type TrackList } from '../shared/music'
 import { PageCache } from './page-cache'
 import { defaultPreferences, preferencesKey, readPreferences } from './preferences'
 

@@ -7,7 +7,7 @@ macOS arm64 安装包在 `Contents/Resources/mpv/mpv.app` 附带 mpv 官方发�
 
 ## Windows 发布包
 
-CloudMusic Simple 以 MIT 许可证发布。发布的 Windows 安装包与便携版在 `resources/mpv/` 目录中
+CloudMusic Simple 以 MIT 许可证发布。Windows 安装包在 `resources/mpv/` 目录中
 附带以下第三方二进制文件，它们各自遵循自己的许可证，与本项目的 MIT 许可证相互独立。
 
 ## mpv

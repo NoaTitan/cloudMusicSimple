@@ -286,8 +286,28 @@ export class CommunityMusic {
     return list((await this.data('likelist', { uid: account.id })).ids).map(idOf).filter((id): id is string => Boolean(id))
   }
 
-  async favorite() {
-    return this.details(await this.likedIds())
+  /** Read the system playlist because the like-membership endpoint is unordered. */
+  async favorite(): Promise<TrackList> {
+    const account = await this.requireAccount()
+    for await (const rows of this.userPlaylistPages(account.id)) {
+      const system = rows.find(row => row.specialType === 5
+        && idOf(row.userId ?? record(row.creator).userId) === account.id && idOf(row.id))
+      if (!system) continue
+
+      const raw = record((await this.data('playlist_detail', { id: idOf(system.id) })).playlist)
+      const tracks = list(raw.trackIds).map(record)
+      // Stable sorting keeps the playlist order for ties and unknown addition times.
+      tracks.sort((a, b) => Math.max(0, number(b.at) ?? 0) - Math.max(0, number(a.at) ?? 0))
+      const ids = tracks.map(track => idOf(track.id)).filter((id): id is string => Boolean(id))
+      const total = Math.max(ids.length, number(raw.trackCount) ?? 0)
+      if (ids.length) return this.details(ids, total)
+      if (total) throw errorFor(undefined)
+      break
+    }
+
+    // A missing index can look like an empty collection. Confirm before clearing the view.
+    if ((await this.likedIds()).length) throw errorFor(undefined)
+    return this.tracks([])
   }
 
   async setLiked(id: string, liked: boolean) {
@@ -304,21 +324,27 @@ export class CommunityMusic {
 
   setPlayMode(mode: PlayMode) { this.player.setPlayMode(mode) }
 
-  async collected() {
-    const account = await this.requireAccount()
-    const all = new Map<string, Playlist>()
+  private async *userPlaylistPages(uid: string) {
     const limit = 200
     let offset = 0
     for (let page = 0; page < 10; page++) {
-      const response = await this.data('user_playlist', { uid: account.id, limit, offset })
+      const response = await this.data('user_playlist', { uid, limit, offset })
       const rows = list(response.playlist).map(record)
+      yield rows
+      if (rows.length === 0 || response.more !== true) break
+      offset += rows.length
+    }
+  }
+
+  async collected() {
+    const account = await this.requireAccount()
+    const all = new Map<string, Playlist>()
+    for await (const rows of this.userPlaylistPages(account.id)) {
       for (const row of rows) {
         const item = playlistItem(row)
         const owner = idOf(row.userId ?? record(row.creator).userId)
         if (item && (row.subscribed === true || (owner && owner !== account.id))) all.set(item.id, item)
       }
-      if (rows.length === 0 || response.more !== true) break
-      offset += rows.length
     }
     return [...all.values()]
   }

@@ -17,8 +17,12 @@ win:
     - from: .local/mpv
       to: mpv
   icon: assets/icon.ico
+  # Keep English as Chromium's fallback when the system uses another language.
+  electronLanguages:
+    - zh-CN
+    - zh-TW
+    - en-US
   target:
-    - portable
     - nsis
 mac:
   # Local Apple Silicon builds use an ad-hoc identity and need no developer certificate.
@@ -30,8 +34,6 @@ mac:
   extraResources:
     - from: .local/mpv-macos/mpv.app
       to: mpv/mpv.app
-portable:
-  artifactName: CloudMusic Simple.exe
 nsis:
   artifactName: CloudMusic Simple Setup.exe
   oneClick: false

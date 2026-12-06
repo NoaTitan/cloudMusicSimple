@@ -56,6 +56,42 @@ test('lyric normalization prefers timed LRC, then timed YRC, then untimed text',
   assert.deepEqual(normalizeLyrics({}), { timed: false, lines: [] })
 })
 
+test('LRC translations match timestamps and leave untranslated rows in place', () => {
+  assert.deepEqual(normalizeLyrics({
+    lrc: { lyric: '[00:01.00]One\n[00:02.00]Two\n[00:03.00]Three' },
+    tlyric: { lyric: '[00:03.000]三\n[00:01.0]一\n[00:02.25]未对齐' },
+    yrc: { lyric: '[900,1000]One' },
+    ytlrc: { lyric: '[00:00.900]一' },
+  }), {
+    timed: true,
+    lines: [
+      { timeMs: 1000, text: 'One', translation: '一' },
+      { timeMs: 2000, text: 'Two' },
+      { timeMs: 3000, text: 'Three', translation: '三' },
+    ],
+  })
+})
+
+test('aligned YRC translations are used when ordinary lyrics have no matching translation', () => {
+  assert.deepEqual(normalizeLyrics({
+    lrc: { lyric: '[00:01.00]One\n[00:03.00]Two' },
+    tlyric: { lyric: '[00:00.900]与 LRC 不对齐' },
+    yrc: { lyric: '[900,1000](900,1000,0)One\n[2900,1000]Two' },
+    ytlrc: { lyric: '[00:00.900]一' },
+  }), {
+    timed: true,
+    lines: [{ timeMs: 900, text: 'One', translation: '一' }, { timeMs: 2900, text: 'Two' }],
+  })
+})
+
+test('untimed and mismatched translations do not add translation text to timed lyrics', () => {
+  assert.deepEqual(normalizeLyrics({
+    lrc: { lyric: '[00:01.00]Original' },
+    tlyric: { lyric: '无时间戳的译词' },
+    ytlrc: { lyric: '[00:01.00]没有对应逐字歌词' },
+  }), { timed: true, lines: [{ timeMs: 1000, text: 'Original' }] })
+})
+
 test('active lyric line follows the last timestamp at or before playback', () => {
   const lines = [
     { timeMs: 1000, text: '一' },
