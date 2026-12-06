@@ -87,4 +87,4 @@ THIRD-PARTY-NOTICES.md  发布包内第三方二进制的许可与来源
 
 ## 许可证
 
-本仓库的源代码以 [MIT 许可证](LICENSE) 发布。
+[MIT](LICENSE)
