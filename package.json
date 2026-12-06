@@ -9,7 +9,7 @@
     "check": "vue-tsc --noEmit",
     "build": "vue-tsc --noEmit && vite build",
     "build:desktop": "vue-tsc --noEmit && vite build --config vite.electron.config.ts",
-    "package": "npm run build:desktop && electron-builder --win portable nsis",
+    "package": "npm run build:desktop && electron-builder --win nsis",
     "test": "node --test"
   },
   "type": "module",

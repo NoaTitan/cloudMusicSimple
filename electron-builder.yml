@@ -19,10 +19,7 @@ extraResources:
 win:
   icon: assets/icon.ico
   target:
-    - portable
     - nsis
-portable:
-  artifactName: CloudMusic Simple.exe
 nsis:
   artifactName: CloudMusic Simple Setup.exe
   oneClick: false

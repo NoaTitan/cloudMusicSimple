@@ -35,7 +35,7 @@ npm test               # 单元测试（node:test）
 npm run build          # 构建前端到 dist/
 npm run preview        # 用已构建的页面启动本地服务
 npm run build:desktop  # 构建前端与 Electron 主进程到 dist-electron/
-npm run package        # 打包便携版与安装版到 release/
+npm run package        # 生成 Windows 安装包 release/CloudMusic Simple Setup.exe
 ```
 
 `npm run package` 需要 `.local/mpv/` 里放好 mpv（它会被打进安装包），并会下载 Electron 运行时与 NSIS 工具。
@@ -77,7 +77,7 @@ THIRD-PARTY-NOTICES.md  发布包内第三方二进制的许可与来源
 | [Vite](https://github.com/vitejs/vite)、[@vitejs/plugin-vue](https://github.com/vuejs/vite-plugin-vue) | 构建 | MIT |
 | [TypeScript](https://github.com/microsoft/TypeScript)、[vue-tsc](https://github.com/vuejs/language-tools) | 类型检查 | Apache-2.0、MIT |
 | [vite-plugin-electron](https://github.com/electron-vite/vite-plugin-electron) | 构建 Electron 主进程 | MIT |
-| [electron-builder](https://github.com/electron-userland/electron-builder) | 打包便携版与安装版 | MIT |
+| [electron-builder](https://github.com/electron-userland/electron-builder) | 打包 Windows 安装版 | MIT |
 
 ## 已知限制
 
