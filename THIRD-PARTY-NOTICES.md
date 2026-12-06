@@ -1,5 +1,12 @@
 # 第三方软件声明
 
+macOS arm64 安装包在 `Contents/Resources/mpv/mpv.app` 附带 mpv 官方发布的
+`v0.42.0` macOS 15 arm 构建及其动态库。mpv 作为独立进程运行，通过本机 IPC 控制。
+[发布包与校验值](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) ·
+[对应源码与许可](https://github.com/mpv-player/mpv/tree/v0.42.0)。
+
+## Windows 发布包
+
 CloudMusic Simple 以 MIT 许可证发布。Windows 安装包在 `resources/mpv/` 目录中
 附带以下第三方二进制文件，它们各自遵循自己的许可证，与本项目的 MIT 许可证相互独立。
 

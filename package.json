@@ -10,6 +10,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "build:desktop": "vue-tsc --noEmit && vite build --config vite.electron.config.ts",
     "package": "npm run build:desktop && electron-builder --win nsis",
+    "package:mac": "install-electron && sh scripts/prepare-mpv-mac.sh && npm run build:desktop && electron-builder --mac dmg --arm64",
     "test": "node --test"
   },
   "type": "module",
