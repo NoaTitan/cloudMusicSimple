@@ -51,6 +51,8 @@ npm run package:mac
 
 构建脚本会下载并校验固定版本的 arm64 mpv，然后把播放器和动态库打进应用。在 `release/` 打开 DMG，将应用拖到「应用程序」后启动。源码开发可用 `sh scripts/prepare-mpv-mac.sh` 准备同一套 mpv，再运行 `npm run dev`。Mac 上的登录状态只保留到当前服务退出。
 
+![macOS 安装版的每日推荐页与原生窗口标题栏](docs/macos-player.jpg)
+
 ## 项目结构
 
 ```text
