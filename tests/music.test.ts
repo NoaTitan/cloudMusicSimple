@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import type { IncomingMessage } from 'node:http'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { emptyPlayback, playbackPosition, type PlayMode, type Song } from '../shared/music.ts'
-import { communitySong, communitySource, likeParams, sessionCookie } from '../server/community.ts'
+import { CommunityMusic, communitySong, communitySource, likeParams, sessionCookie } from '../server/community.ts'
 import { readAction, readPreferencesBody } from '../server/index.ts'
 import type { MpvEvent } from '../server/mpv.ts'
 import { NetworkPlayer } from '../server/network-player.ts'
@@ -145,6 +145,66 @@ test('an mpv event that lands during a playback sample is never overwritten by t
 test('like requests send the string flag the community module expects', () => {
   assert.deepEqual(likeParams('347230', '42', true), { id: '347230', uid: '42', like: 'true' })
   assert.deepEqual(likeParams('347230', '42', false), { id: '347230', uid: '42', like: 'false' })
+})
+
+function communityFixture(t: TestContext, data: (name: string, options: Record<string, unknown>) => unknown) {
+  const community = new CommunityMusic()
+  // Stub transport and authentication so the public favorites flow can run without an account.
+  const transport = community as unknown as {
+    data(name: string, options: Record<string, unknown>): Promise<unknown>
+    requireAccount(): Promise<{ id: string }>
+  }
+  t.mock.method(transport, 'requireAccount', async () => ({ id: '42' }))
+  t.mock.method(transport, 'data', async (name: string, options: Record<string, unknown>) => data(name, options))
+  return community
+}
+
+test('favorites use the owned system playlist and preserve addition order across detail batches', async t => {
+  const older = Array.from({ length: 199 }, (_, index) => ({ id: index + 10, at: 50 }))
+  const trackIds = [
+    { id: 1 }, { id: 2, at: 100 }, { id: 3, at: 900 }, { id: 4, at: 900 }, { id: 5, at: 0 },
+    ...older, { id: 6, at: 1000 },
+  ]
+  const requested: string[][] = []
+  const community = communityFixture(t, (name, options) => {
+    switch (name) {
+      case 'user_playlist':
+        assert.equal(options.uid, '42')
+        if (options.offset === 0) return { more: true, playlist: [{ id: 7, specialType: 5, userId: 99 }] }
+        assert.equal(options.offset, 1)
+        return { more: false, playlist: [{ id: 8, specialType: 5, creator: { userId: 42 } }] }
+      case 'playlist_detail':
+        assert.equal(options.id, '8')
+        return { playlist: { trackIds, trackCount: trackIds.length } }
+      case 'song_detail': {
+        const batch = String(options.ids).split(',')
+        requested.push(batch)
+        return { songs: batch.toReversed().map(id => ({ id, name: `曲目 ${id}` })) }
+      }
+      default:
+        assert.fail(`Unexpected upstream endpoint: ${name}`)
+    }
+  })
+
+  const result = await community.favorite()
+  const expected = [6, 3, 4, 2, ...older.map(track => track.id), 1, 5].map(String)
+  assert.deepEqual(requested, [expected.slice(0, 200), expected.slice(200)])
+  assert.deepEqual(result.songs.map(song => song.id), expected)
+  assert.equal(result.total, expected.length)
+  assert.equal(result.incomplete, false)
+})
+
+test('favorites distinguish an empty account from a missing system playlist or track index', async t => {
+  const upstreamError = (error: unknown) => error instanceof ServiceError && error.code === 'UPSTREAM'
+  const replies: Record<string, unknown> = { user_playlist: { playlist: [] }, likelist: { ids: [] } }
+  const community = communityFixture(t, name => replies[name])
+
+  assert.deepEqual(await community.favorite(), { songs: [], total: 0, incomplete: false })
+  replies.likelist = { ids: [1] }
+  await assert.rejects(() => community.favorite(), upstreamError)
+  replies.user_playlist = { playlist: [{ id: 8, specialType: 5, userId: 42 }] }
+  replies.playlist_detail = { playlist: { trackCount: 1 } }
+  await assert.rejects(() => community.favorite(), upstreamError)
 })
 
 test('saved settings fall back to list loop for missing, invalid or corrupt content', () => {

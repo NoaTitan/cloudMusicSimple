@@ -1,12 +1,4 @@
-export interface LyricLine {
-  timeMs?: number
-  text: string
-}
-
-export interface Lyrics {
-  lines: LyricLine[]
-  timed: boolean
-}
+import type { LyricLine, Lyrics } from './music.ts'
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -81,15 +73,33 @@ export function parseYrcLines(source: string): Lyrics {
     : { lines: plain.map(text => ({ text })), timed: false }
 }
 
+function withTranslation(lyrics: Lyrics, source: string): Lyrics {
+  const translations = new Map(parseLrc(source).lines.map(line => [line.timeMs, line.text]))
+  return {
+    ...lyrics,
+    lines: lyrics.lines.map(line => {
+      const translation = translations.get(line.timeMs)
+      return translation ? { ...line, translation } : line
+    }),
+  }
+}
+
+/** Normalize the original lyrics and attach translations from the same time base. */
 export function normalizeLyrics(value: unknown): Lyrics {
   const body = record(value)
-  const lrc = parseLrc(string(record(body.lrc).lyric))
-  if (lrc.timed) return lrc
+  let lrc = parseLrc(string(record(body.lrc).lyric))
+  if (lrc.timed) {
+    lrc = withTranslation(lrc, string(record(body.tlyric).lyric))
+    if (lrc.lines.some(line => line.translation)) return lrc
+  }
+
   const yrc = parseYrcLines(string(record(body.yrc).lyric))
-  if (yrc.timed) return yrc
-  if (lrc.lines.length) return lrc
-  if (yrc.lines.length) return yrc
-  return { lines: [], timed: false }
+  if (yrc.timed) {
+    // These translations use LRC syntax even when keyed to word-timed originals.
+    const translated = withTranslation(yrc, string(record(body.ytlrc).lyric))
+    if (!lrc.timed || translated.lines.some(line => line.translation)) return translated
+  }
+  return lrc.lines.length ? lrc : yrc
 }
 
 export function activeLineIndex(lines: LyricLine[], positionMs: number): number {

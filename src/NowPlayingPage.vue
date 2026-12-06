@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronLeft, Music2 } from 'lucide-vue-next'
-import { activeLineIndex, type Lyrics } from '../shared/lyrics'
+import { ChevronLeft, Languages, Music2 } from 'lucide-vue-next'
+import { activeLineIndex } from '../shared/lyrics'
+import type { Lyrics } from '../shared/music'
 import { ApiError, useMusic } from './store'
 
 const store = useMusic()
@@ -11,6 +12,8 @@ const displayedSong = computed(() => store.pendingSong ?? store.playback.song)
 const coverUrl = computed(() => displayedSong.value?.artwork?.url)
 const lyrics = shallowRef<Lyrics>()
 const lyricLines = computed(() => lyrics.value?.lines ?? [])
+const hasTranslation = computed(() => lyricLines.value.some(line => line.translation))
+const showTranslation = ref(false)
 const timed = computed(() => lyrics.value?.timed ?? false)
 const activeIndex = computed(() => timed.value ? activeLineIndex(lyricLines.value, store.position * 1000) : -1)
 const loading = ref(false)
@@ -59,8 +62,8 @@ function scrollActive(immediate = false) {
   if (!container || index < 0 || Date.now() < pausedUntil) return
   const line = container.querySelector<HTMLElement>(`[data-lyric-index="${index}"]`)
   if (!line) return
-  const top = container.scrollTop + line.getBoundingClientRect().top - container.getBoundingClientRect().top
-    - container.clientHeight / 2 + line.clientHeight / 2
+  // Use layout offsets so the active row's scale animation cannot shift its scroll target.
+  const top = line.offsetTop + (line.offsetHeight - container.clientHeight) / 2
   const reduced = store.preferences.reducedMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches
   container.scrollTo({ top, behavior: immediate || reduced ? 'auto' : 'smooth' })
 }
@@ -77,6 +80,8 @@ function onKey(event: KeyboardEvent) {
 watch(() => displayedSong.value?.id, () => { void load() }, { immediate: true })
 watch(coverUrl, () => { coverFailed.value = false })
 watch(activeIndex, () => { void nextTick(() => scrollActive()) })
+// Measure the new row heights after Vue adds or removes translations.
+watch(showTranslation, () => scrollActive(true), { flush: 'post' })
 watch(lyrics, () => {
   pausedUntil = 0
   void nextTick(() => scrollActive(true))
@@ -96,6 +101,15 @@ onBeforeUnmount(() => {
   <section class="now-playing-page">
     <header class="now-playing-header">
       <button class="icon-button" type="button" aria-label="返回上一页" title="返回" @click="goBack"><ChevronLeft :size="26" /></button>
+      <button
+        v-if="hasTranslation"
+        class="icon-button"
+        type="button"
+        aria-label="歌词翻译"
+        :aria-pressed="showTranslation"
+        :title="showTranslation ? '隐藏歌词翻译' : '显示歌词翻译'"
+        @click="showTranslation = !showTranslation"
+      ><Languages :size="21" aria-hidden="true" /></button>
     </header>
 
     <div v-if="!displayedSong" class="now-playing-empty">
@@ -125,7 +139,10 @@ onBeforeUnmount(() => {
           </div>
           <div v-else-if="!lyricLines.length" class="lyrics-state">暂无歌词</div>
           <ol v-else class="lyrics-list" :class="{ untimed: !timed }">
-            <li v-for="(line, index) in lyricLines" :key="`${line.timeMs ?? 'text'}-${index}`" :data-lyric-index="index" :class="{ active: index === activeIndex }" :aria-current="index === activeIndex ? 'true' : undefined">{{ line.text }}</li>
+            <li v-for="(line, index) in lyricLines" :key="`${line.timeMs ?? 'text'}-${index}`" :data-lyric-index="index" :class="{ active: index === activeIndex }" :aria-current="index === activeIndex ? 'true' : undefined">
+              {{ line.text }}
+              <span v-if="showTranslation && line.translation" class="lyric-translation">{{ line.translation }}</span>
+            </li>
           </ol>
         </div>
       </div>
