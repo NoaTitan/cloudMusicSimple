@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { maxBackgroundBytes, parsePreferences, type PlayerAction, type PlayMode, type Preferences, type TrackList } from '../shared/music.ts'
+import { defaultDesktopLyricsSettings, maxBackgroundBytes, parsePreferences, type DesktopLyricsSettings, type PlayerAction, type PlayMode, type Preferences, type TrackList } from '../shared/music.ts'
 import { backgroundContentType, backgroundFile, type BackgroundImage } from './background-file.ts'
 import { CommunityMusic } from './community.ts'
 import { ServiceError } from './player.ts'
@@ -36,6 +36,20 @@ function persistSettings(patch: Partial<Settings>) {
 function persistMode(mode: PlayMode) {
   void persistSettings({ playMode: mode }).catch(() => undefined)
 }
+
+/** Return a copy so window management cannot mutate the persisted settings in place. */
+export async function getDesktopLyricsSettings(): Promise<DesktopLyricsSettings> {
+  await settingsReady
+  const settings = currentSettings.desktopLyrics ?? defaultDesktopLyricsSettings
+  return { ...settings, bounds: settings.bounds ? { ...settings.bounds } : undefined }
+}
+
+/** Keep desktop lyrics writes ordered with play mode and interface preference updates. */
+export async function saveDesktopLyricsSettings(settings: DesktopLyricsSettings) {
+  await settingsReady
+  await persistSettings({ desktopLyrics: settings })
+}
+
 export function closeAudio() { community.close() }
 
 function send(res: ServerResponse, status: number, value: unknown) {

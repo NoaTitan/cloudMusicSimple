@@ -391,13 +391,13 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   .track-row { grid-template-columns: 25px minmax(115px, 1fr) 39px 100px; padding-right: 8px; }
   .track-album { display: none; }
   .row-play { opacity: 1; }
-  .player { grid-template-columns: minmax(64px, 1fr) minmax(116px, 1.5fr) minmax(86px, 1fr); gap: 6px; padding-inline: 7px; }
+  .player { grid-template-columns: minmax(56px, 1fr) minmax(108px, 1.5fr) minmax(108px, 1fr); gap: 5px; padding-inline: 6px; }
   .now-playing { gap: 5px; }
   .now-playing .cover-art { width: 33px; height: 33px; border-radius: var(--radius-icon); }
   .now-playing small { font-size: 11px; }
-  .player-actions { gap: 3px; }
-  .player-actions .icon-button { width: 28px; height: 28px; }
-  .transport-buttons { gap: 6px; }
+  .player-actions { gap: 1px; }
+  .player-actions .icon-button { width: 24px; height: 28px; }
+  .transport-buttons { gap: 4px; }
 }
 @media (max-width: 360px) {
   :root { --page-padding: 10px; }

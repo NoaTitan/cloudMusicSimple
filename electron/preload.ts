@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { DesktopLyricsState } from '../shared/music'
 
 type WindowState = { maximized: boolean }
 
@@ -12,5 +13,26 @@ contextBridge.exposeInMainWorld('desktopWindow', {
     const handler = (_event: Electron.IpcRendererEvent, state: WindowState) => listener(state)
     ipcRenderer.on('window:state-changed', handler)
     return () => ipcRenderer.removeListener('window:state-changed', handler)
+  },
+})
+
+contextBridge.exposeInMainWorld('desktopLyrics', {
+  open: () => ipcRenderer.invoke('desktop-lyrics:open') as Promise<DesktopLyricsState>,
+  close: () => ipcRenderer.invoke('desktop-lyrics:close') as Promise<DesktopLyricsState>,
+  lock: () => ipcRenderer.invoke('desktop-lyrics:lock') as Promise<DesktopLyricsState>,
+  unlock: () => ipcRenderer.invoke('desktop-lyrics:unlock') as Promise<DesktopLyricsState>,
+  setTranslation: (show: boolean) => ipcRenderer.invoke('desktop-lyrics:set-translation', show) as Promise<DesktopLyricsState>,
+  resize: (size: { width: number; height: number }) => ipcRenderer.send('desktop-lyrics:resize', size),
+  getState: () => ipcRenderer.invoke('desktop-lyrics:get-state') as Promise<DesktopLyricsState>,
+  getHoverState: () => ipcRenderer.invoke('desktop-lyrics:get-hover-state') as Promise<boolean>,
+  onStateChanged: (listener: (state: DesktopLyricsState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: DesktopLyricsState) => listener(state)
+    ipcRenderer.on('desktop-lyrics:state-changed', handler)
+    return () => ipcRenderer.removeListener('desktop-lyrics:state-changed', handler)
+  },
+  onHoverChanged: (listener: (hovered: boolean) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, hovered: boolean) => listener(hovered)
+    ipcRenderer.on('desktop-lyrics:hover-changed', handler)
+    return () => ipcRenderer.removeListener('desktop-lyrics:hover-changed', handler)
   },
 })

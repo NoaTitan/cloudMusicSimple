@@ -3,6 +3,9 @@ import { createServer, type IncomingMessage, type ServerResponse, type Server } 
 import { extname, join, normalize, sep } from 'node:path'
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from 'electron'
 import { closeAudio, playerHost, playerOrigin, serveApi, setPlayerPort } from '../server/index.ts'
+import { electronDevApiPort } from '../server/dev-config.ts'
+import { closeDesktopLyrics, initDesktopLyrics, restoreDesktopLyrics } from './desktop-lyrics.ts'
+import { rendererUrl } from './renderer-url.ts'
 
 const contentTypes: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
@@ -48,7 +51,7 @@ async function serveFile(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
-function startServer() {
+function startServer(port = 0) {
   const created = createServer((req, res) => {
     if (/^\/api(?:\/|\?|$)/.test(req.url ?? '')) {
       void serveApi(req, res)
@@ -58,7 +61,7 @@ function startServer() {
   })
   return new Promise<void>((resolve, reject) => {
     created.once('error', reject)
-    created.listen(0, playerHost, () => {
+    created.listen(port, playerHost, () => {
       const address = created.address()
       setPlayerPort(typeof address === 'object' && address ? address.port : 0)
       server = created
@@ -156,11 +159,12 @@ function createWindow() {
     void shell.openExternal(url)
     return { action: 'deny' }
   })
-  void created.loadURL(playerOrigin + '/')
+  void created.loadURL(rendererUrl('/'))
   created.on('closed', () => { if (window === created) window = undefined })
 }
 
 function shutdown() {
+  closeDesktopLyrics()
   closeAudio()
   server?.close()
   server = undefined
@@ -175,9 +179,12 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     app.setAppUserModelId('com.cloudmusic.simple')
     registerWindowControls()
-    await startServer()
+    initDesktopLyrics({ getMainWindow: () => window, preloadPath: preload })
+    // Vite proxies renderer API calls to this fixed loopback server during development.
+    await startServer(process.env.VITE_DEV_SERVER_URL ? electronDevApiPort : 0)
     createTray()
     createWindow()
+    void restoreDesktopLyrics()
   }).catch(error => {
     console.error('启动失败', error)
     app.quit()

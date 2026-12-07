@@ -5,6 +5,7 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "node server/start.mjs",
+    "dev:electron": "vite --config vite.electron.config.ts",
     "preview": "node server/start.mjs --preview",
     "check": "vue-tsc --noEmit",
     "build": "vue-tsc --noEmit && vite build",

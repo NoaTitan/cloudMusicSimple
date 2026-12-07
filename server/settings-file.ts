@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { parsePreferences, type PlayMode, type Preferences } from '../shared/music.ts'
+import { parseDesktopLyricsSettings, parsePreferences, type DesktopLyricsSettings, type PlayMode, type Preferences } from '../shared/music.ts'
 import { dataDirectory } from './data-directory.ts'
 
 export const settingsDirectory = dataDirectory
@@ -9,15 +9,21 @@ const file = join(settingsDirectory, 'settings.json')
 export interface Settings {
   playMode: PlayMode
   preferences?: Preferences
+  desktopLyrics?: DesktopLyricsSettings
 }
 
 export function parseSettings(text: string): Settings {
   try {
     const value: unknown = JSON.parse(text)
-    const stored = value && typeof value === 'object' ? value as { playMode?: unknown; preferences?: unknown } : {}
+    const stored = value && typeof value === 'object' ? value as { playMode?: unknown; preferences?: unknown; desktopLyrics?: unknown } : {}
     const playMode = stored.playMode === 'shuffle' ? 'shuffle' : 'loop'
     const preferences = parsePreferences(stored.preferences)
-    return preferences ? { playMode, preferences } : { playMode }
+    const desktopLyrics = parseDesktopLyricsSettings(stored.desktopLyrics)
+    return {
+      playMode,
+      ...(preferences ? { preferences } : {}),
+      ...(desktopLyrics ? { desktopLyrics } : {}),
+    }
   } catch { return { playMode: 'loop' } }
 }
 

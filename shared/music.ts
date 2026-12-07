@@ -8,6 +8,64 @@ export interface Preferences {
   sidebarCollapsed: boolean
 }
 
+export interface DesktopLyricsBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface DesktopLyricsSettings {
+  enabled: boolean
+  locked: boolean
+  showTranslation: boolean
+  bounds?: DesktopLyricsBounds
+}
+
+export interface DesktopLyricsState {
+  open: boolean
+  locked: boolean
+  showTranslation: boolean
+}
+
+export const defaultDesktopLyricsSettings: DesktopLyricsSettings = {
+  enabled: false,
+  locked: false,
+  showTranslation: false,
+}
+
+export function parseDesktopLyricsSettings(value: unknown): DesktopLyricsSettings | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const stored = value as Partial<Record<keyof DesktopLyricsSettings, unknown>>
+  const raw = stored.bounds
+  const bounds = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? raw as Partial<Record<keyof DesktopLyricsBounds, unknown>>
+    : undefined
+  const validBounds = bounds
+    && [bounds.x, bounds.y, bounds.width, bounds.height].every(item => typeof item === 'number' && Number.isFinite(item))
+    && Number(bounds.width) > 0 && Number(bounds.height) > 0
+  return {
+    enabled: stored.enabled === true,
+    locked: stored.locked === true,
+    showTranslation: stored.showTranslation === true,
+    ...(validBounds ? {
+      bounds: {
+        x: Math.round(Number(bounds.x)),
+        y: Math.round(Number(bounds.y)),
+        width: Math.round(Number(bounds.width)),
+        height: Math.round(Number(bounds.height)),
+      },
+    } : {}),
+  }
+}
+
+export function clampDesktopLyricsSize(width: number, height: number, maxWidth: number, maxHeight: number) {
+  return {
+    width: Math.round(Math.max(280, Math.min(width, maxWidth, 1200))),
+    height: Math.round(Math.max(120, Math.min(height, maxHeight, 360))),
+  }
+}
+
 export const defaultPreferences: Preferences = {
   reducedMotion: false,
   opaque: false,

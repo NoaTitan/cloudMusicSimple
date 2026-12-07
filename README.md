@@ -25,6 +25,14 @@ npm run dev
 
 然后打开 <http://127.0.0.1:5173/>。开发服务器和本地 API 共用这个地址。
 
+如果需要直接查看 Electron 窗口并启用前端热更新，执行：
+
+```powershell
+npm run dev:electron
+```
+
+该命令会启动 Vite 开发服务器（5173）和 Electron 窗口；渲染进程的 `/api` 请求会代理到 Electron 主进程内的本地 API（5174），不会生成安装包。不要和 `npm run dev` 同时运行，两者会占用同一个 5173 端口。
+
 播放需要 [mpv](https://mpv.io/installation/)：把 Windows 版 `mpv.exe` 及其同包文件放进项目的 `.local/mpv/`，或让系统的 `PATH` 能找到 `mpv`。
 
 ## 构建与打包

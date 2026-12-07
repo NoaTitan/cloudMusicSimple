@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Heart, ListMusic, LoaderCircle, Pause, Play, Repeat, Shuffle, SkipBack, SkipForward, X } from 'lucide-vue-next'
+import { Captions, Heart, ListMusic, LoaderCircle, Pause, Play, Repeat, Shuffle, SkipBack, SkipForward, X } from 'lucide-vue-next'
 import CoverArt from './CoverArt.vue'
 import PlaybackQueue from './PlaybackQueue.vue'
 import type { Song } from '../shared/music'
@@ -11,6 +11,9 @@ const queueOpen = ref(false)
 const queuePanel = ref<HTMLElement>()
 const queueButton = ref<HTMLButtonElement>()
 const seek = ref<number>()
+const desktopLyricsOpen = ref(false)
+const canUseDesktopLyrics = Boolean(window.desktopLyrics)
+let unsubscribeDesktopLyrics: (() => void) | undefined
 const song = computed(() => store.playback.song)
 const displayedSong = computed(() => store.pendingSong ?? song.value)
 const loadingSound = computed(() => Boolean(store.pendingSong) || store.playback.buffering === true)
@@ -53,11 +56,25 @@ function selectTrack(index: number, track: Song) {
   void store.act({ type: 'select', index }, track)
 }
 
+async function toggleDesktopLyrics() {
+  const desktop = window.desktopLyrics
+  if (!desktop) return
+  try {
+    const state = desktopLyricsOpen.value ? await desktop.close() : await desktop.open()
+    desktopLyricsOpen.value = state.open
+  } catch { /* The button stays available if the native window is being restored. */ }
+}
+
 onMounted(() => {
   document.addEventListener('pointerdown', outside)
+  const desktop = window.desktopLyrics
+  if (!desktop) return
+  unsubscribeDesktopLyrics = desktop.onStateChanged(state => { desktopLyricsOpen.value = state.open })
+  void desktop.getState().then(state => { desktopLyricsOpen.value = state.open }).catch(() => undefined)
 })
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', outside)
+  unsubscribeDesktopLyrics?.()
 })
 </script>
 
@@ -100,6 +117,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="player-actions">
         <button v-if="displayedSong && store.authenticated" class="icon-button like-button" :aria-pressed="liked" :aria-label="(liked ? '取消喜欢 ' : '喜欢 ') + displayedSong.title" @click="store.setLiked(displayedSong.id, !liked)"><Heart :size="18" :fill="liked ? 'currentColor' : 'none'" /></button>
+        <button v-if="canUseDesktopLyrics" class="icon-button desktop-lyrics-button" :aria-pressed="desktopLyricsOpen" :aria-label="desktopLyricsOpen ? '关闭桌面歌词' : '开启桌面歌词'" :title="desktopLyricsOpen ? '关闭桌面歌词' : '开启桌面歌词'" @click="toggleDesktopLyrics"><Captions :size="18" /></button>
         <button class="icon-button mode-button" :aria-label="shuffled ? '播放模式：随机播放' : '播放模式：列表循环'" @click="store.act({ type: 'mode', mode: shuffled ? 'loop' : 'shuffle' })"><Shuffle v-if="shuffled" :size="18" /><Repeat v-else :size="18" /></button>
         <button ref="queueButton" class="icon-button queue-button" :aria-pressed="queueOpen" aria-label="播放队列" @click="toggleQueue"><ListMusic :size="18" /></button>
       </div>
