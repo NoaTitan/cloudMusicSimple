@@ -125,7 +125,7 @@ onBeforeUnmount(() => {
     <div v-else class="now-playing-layout">
       <div class="now-playing-left">
         <div class="now-playing-art">
-          <img v-if="coverUrl && !coverFailed" :src="coverUrl" :alt="`${displayedSong.title} 专辑封面`" @error="coverFailed = true" />
+          <img v-if="coverUrl && !coverFailed" :src="coverUrl" :alt="`${displayedSong.title} 专辑封面`" decoding="async" @error="coverFailed = true" />
           <Music2 v-else :size="64" :stroke-width="1.2" />
         </div>
         <header class="now-playing-meta">

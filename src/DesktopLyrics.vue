@@ -21,6 +21,7 @@ const locked = ref(false)
 const showTranslation = ref(false)
 const controlBusy = ref(false)
 const toolbarVisible = ref(true)
+const pageVisible = ref(!document.hidden)
 const lyricCache = new Map<string, Lyrics>()
 let pollTimer: number | undefined
 let clockTimer: number | undefined
@@ -42,6 +43,8 @@ const activeIndex = computed(() => {
 })
 const currentLine = computed(() => activeIndex.value >= 0 ? lyrics.value?.lines[activeIndex.value] : undefined)
 const hasTranslation = computed(() => Boolean(lyrics.value?.lines.some(line => line.translation)))
+const advanceClock = computed(() => pageVisible.value && playback.value.playing && Boolean(song.value)
+  && lyrics.value?.timed === true && playback.value.buffering !== true)
 
 function applyState(state: DesktopLyricsState) {
   locked.value = state.locked
@@ -73,11 +76,27 @@ function applyHover(next: boolean) {
 }
 
 function previewPointerEnter() {
-  if (!window.desktopLyrics) showToolbar()
+  // Locked native windows stay click-through and use IPC hover updates instead.
+  if (!window.desktopLyrics || !locked.value) showToolbar()
 }
 
 function previewPointerLeave() {
-  if (!window.desktopLyrics) scheduleToolbarHide()
+  if (!window.desktopLyrics || !locked.value) scheduleToolbarHide()
+}
+
+function syncVisibility() {
+  pageVisible.value = !document.hidden
+}
+
+function syncClock() {
+  clock.value = Date.now()
+}
+
+function startClock() {
+  window.clearInterval(clockTimer)
+  if (!advanceClock.value) return
+  syncClock()
+  clockTimer = window.setInterval(syncClock, 250)
 }
 
 async function pollPlayback() {
@@ -91,7 +110,7 @@ async function pollPlayback() {
     if (revision !== playbackRevision) return
     const sameQueue = next.queueVersion === playback.value.queueVersion
     playback.value = { ...next, queue: next.queue ?? (sameQueue ? playback.value.queue : []) }
-    clock.value = Date.now()
+    syncClock()
   } catch { /* Keep the last valid playback state while the local service reconnects. */ }
 }
 
@@ -109,7 +128,10 @@ async function loadLyrics(id: string | undefined) {
         if (oldest !== undefined) lyricCache.delete(oldest)
       }
     }
-    if (request === lyricRequest) lyrics.value = value
+    if (request === lyricRequest) {
+      lyrics.value = value
+      syncClock()
+    }
   } catch { /* Desktop lyrics stay transparent when lyrics are unavailable. */ }
 }
 
@@ -119,7 +141,7 @@ async function control(action: PlayerAction) {
   playbackRevision++
   try {
     playback.value = await api<PlaybackSnapshot>('playback', action)
-    clock.value = Date.now()
+    syncClock()
   } catch { /* The next poll reconciles the controls with the player. */ }
   finally { controlBusy.value = false }
 }
@@ -187,6 +209,7 @@ function endResize(event: PointerEvent) {
 }
 
 watch(songId, id => { void loadLyrics(id) }, { immediate: true })
+watch(advanceClock, startClock, { immediate: true })
 
 onMounted(async () => {
   const desktop = window.desktopLyrics
@@ -200,9 +223,10 @@ onMounted(async () => {
   } else {
     scheduleToolbarHide()
   }
+  document.addEventListener('visibilitychange', syncVisibility)
+  syncVisibility()
   void pollPlayback()
   pollTimer = window.setInterval(() => { void pollPlayback() }, 2200)
-  clockTimer = window.setInterval(() => { clock.value = Date.now() }, 250)
 })
 
 onBeforeUnmount(() => {
@@ -211,6 +235,7 @@ onBeforeUnmount(() => {
   clearToolbarHideTimer()
   window.clearInterval(pollTimer)
   window.clearInterval(clockTimer)
+  document.removeEventListener('visibilitychange', syncVisibility)
   if (resizeFrame) cancelAnimationFrame(resizeFrame)
 })
 </script>

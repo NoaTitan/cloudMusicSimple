@@ -3,7 +3,36 @@ export interface Rect { x: number; y: number; width: number; height: number }
 export interface ToneImage { width: number; height: number; data: Uint8ClampedArray }
 
 export const accountTextSurfaces = '.account-panel :is(.account-title, .account-status, .account-error, .account-qr small, .setting > span:first-child)'
-const toneSurfaces = '.sidebar, .topbar, .search-form, .account-button, .account-panel, .player, .queue-panel, .player-notice, #main, .track-table, .empty-state, .notice, .section-header, .page-intro, .page-symbol, ' + accountTextSurfaces
+export const toneSurfaces = '.sidebar, .topbar, .search-form, .account-button, .account-panel, .player, .queue-panel, .player-notice, #main, .track-table, .empty-state, .notice, .section-header, .page-intro, .page-symbol, ' + accountTextSurfaces
+
+interface ToneMutationNode {
+  nodeType: number
+  matches?: (selector: string) => boolean
+  querySelector?: (selector: string) => unknown
+}
+
+interface ToneMutationRecord {
+  addedNodes: ArrayLike<ToneMutationNode>
+  removedNodes: ArrayLike<ToneMutationNode>
+}
+
+function nodesAffectTones(nodes: ArrayLike<ToneMutationNode>) {
+  for (let index = 0; index < nodes.length; index++) {
+    const node = nodes[index]
+    if (node.nodeType !== 1) continue
+    if (node.matches?.(toneSurfaces) || node.querySelector?.(toneSurfaces)) return true
+  }
+  return false
+}
+
+/** Ignore row-level virtualization churn while retaining structural tone updates. */
+export function mutationAffectsTones(records: ArrayLike<ToneMutationRecord>) {
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index]
+    if (nodesAffectTones(record.addedNodes) || nodesAffectTones(record.removedNodes)) return true
+  }
+  return false
+}
 
 const pageColor: Rgb = { r: 244, g: 244, b: 246 }
 const heroColor: Rgb = { r: 28, g: 28, b: 32 }
@@ -116,23 +145,38 @@ export function inkFor(luminance: number): 'light' | 'dark' {
   return inkForCells([luminance])
 }
 
+function readToneImage(source: CanvasImageSource, width: number, height: number): ToneImage | null {
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  if (!context) return null
+  context.drawImage(source, 0, 0, width, height)
+  return { width, height, data: context.getImageData(0, 0, width, height).data }
+}
+
 export async function loadToneImage(url: string): Promise<ToneImage | null> {
   try {
-    const image = new Image()
-    image.decoding = 'async'
-    image.src = url
-    await image.decode()
-    const scale = Math.min(1, 128 / Math.max(image.naturalWidth, image.naturalHeight))
-    const width = Math.max(1, Math.round(image.naturalWidth * scale))
-    const height = Math.max(1, Math.round(image.naturalHeight * scale))
-    const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
-    const context = canvas.getContext('2d', { willReadFrequently: true })
-    if (!context) return null
-    context.drawImage(image, 0, 0, width, height)
-    return { width, height, data: context.getImageData(0, 0, width, height).data }
-  } catch { return null }
+    const response = await fetch(url)
+    if (!response.ok) return null
+    const blob = await response.blob()
+    // Decode directly to the sampling size so large wallpapers never become full-size bitmaps.
+    const bitmap = await createImageBitmap(blob, { resizeWidth: 128, resizeQuality: 'high' })
+    try { return readToneImage(bitmap, bitmap.width, bitmap.height) }
+    finally { bitmap.close() }
+  } catch {
+    // Older embedded engines can still use the full-decode fallback.
+    try {
+      const image = new Image()
+      image.decoding = 'async'
+      image.src = url
+      await image.decode()
+      const scale = Math.min(1, 128 / Math.max(image.naturalWidth, image.naturalHeight))
+      const width = Math.max(1, Math.round(image.naturalWidth * scale))
+      const height = Math.max(1, Math.round(image.naturalHeight * scale))
+      return readToneImage(image, width, height)
+    } catch { return null }
+  }
 }
 
 /**

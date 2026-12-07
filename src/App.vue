@@ -7,7 +7,7 @@ import CoverArt from './CoverArt.vue'
 import PlayerBar from './PlayerBar.vue'
 import TitleBar from './TitleBar.vue'
 import { useMusic } from './store'
-import { accountTextSurfaces, applySurfaceTones, clearSurfaceTones, loadToneImage, type ToneImage } from './background-tone'
+import { accountTextSurfaces, applySurfaceTones, clearSurfaceTones, loadToneImage, mutationAffectsTones, type ToneImage } from './background-tone'
 
 const store = useMusic()
 const usesCustomTitleBar = window.desktopWindow?.usesCustomTitleBar === true
@@ -62,6 +62,14 @@ watch([playbackVisible, advanceClock], ([visible, advancing]) => {
   progressTicker = window.setInterval(store.tickPlayback, 250)
 })
 
+// Signed-out and hidden windows do not need periodic session work.
+watch([playbackVisible, () => store.session.status], ([visible, status]) => {
+  window.clearInterval(sessionTicker)
+  if (!visible || status === 'signed-out') return
+  void store.refreshSession()
+  sessionTicker = window.setInterval(() => { void store.refreshSession() }, 5600)
+})
+
 function submitSearch() {
   const keyword = search.value.trim()
   void router.push({ name: 'search', query: keyword ? { q: keyword } : {} })
@@ -96,7 +104,12 @@ watch(() => route.fullPath, () => {
   navOpen.value = false
   accountOpen.value = false
 }, { immediate: true })
-watch(() => store.session.authorization, () => { clock.value = Date.now() })
+watch([playbackVisible, () => store.session.authorization], ([visible, authorization]) => {
+  window.clearInterval(qrTicker)
+  if (!visible || !authorization) return
+  clock.value = Date.now()
+  qrTicker = window.setInterval(() => { clock.value = Date.now() }, 1000)
+})
 
 const glassSupported = typeof CSS !== 'undefined' && CSS.supports('backdrop-filter', 'blur(1px)') && !window.matchMedia('(prefers-reduced-transparency: reduce)').matches
 let toneImage: ToneImage | null = null
@@ -154,15 +167,15 @@ watch(() => route.fullPath, scheduleTone)
 onMounted(() => {
   void store.loadPreferences()
   void store.loadBackground()
-  toneObserver = new MutationObserver(scheduleTone)
+  toneObserver = new MutationObserver(records => {
+    if (mutationAffectsTones(records)) scheduleTone()
+  })
   if (shell.value) toneObserver.observe(shell.value, { childList: true, subtree: true })
   window.addEventListener('resize', scheduleTone)
   scheduleTone()
   void store.refreshSession()
   document.addEventListener('visibilitychange', syncVisibility)
   syncVisibility()
-  sessionTicker = window.setInterval(() => { void store.refreshSession() }, 5600)
-  qrTicker = window.setInterval(() => { if (store.session.authorization) clock.value = Date.now() }, 1000)
   document.addEventListener('pointerdown', outside)
   document.addEventListener('keydown', onKey)
 })

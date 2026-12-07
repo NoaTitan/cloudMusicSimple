@@ -20,6 +20,7 @@ let hovered = false
 let registered = false
 let boundsTimer: NodeJS.Timeout | undefined
 let interactionTimer: NodeJS.Timeout | undefined
+let contentBounds: Electron.Rectangle | undefined
 const unlockSize = 28
 const unlockTop = 5
 
@@ -89,16 +90,16 @@ function scheduleBoundsSave() {
   }, 300)
 }
 
-function cursorIsOverWindow(target: BrowserWindow) {
-  const bounds = target.getContentBounds()
-  const cursor = screen.getCursorScreenPoint()
+function cacheContentBounds(target: BrowserWindow) {
+  if (!target.isDestroyed()) contentBounds = target.getContentBounds()
+}
+
+function cursorIsOverWindow(cursor: Electron.Point, bounds: Electron.Rectangle) {
   return cursor.x >= bounds.x && cursor.x <= bounds.x + bounds.width
     && cursor.y >= bounds.y && cursor.y <= bounds.y + bounds.height
 }
 
-function cursorIsOverUnlock(target: BrowserWindow) {
-  const bounds = target.getContentBounds()
-  const cursor = screen.getCursorScreenPoint()
+function cursorIsOverUnlock(cursor: Electron.Point, bounds: Electron.Rectangle) {
   const left = bounds.x + (bounds.width - unlockSize) / 2
   const top = bounds.y + unlockTop
   return cursor.x >= left && cursor.x <= left + unlockSize
@@ -108,12 +109,16 @@ function cursorIsOverUnlock(target: BrowserWindow) {
 function updateHoverTracking() {
   const target = lyricsWindow
   if (!target || target.isDestroyed()) return
-  const next = cursorIsOverWindow(target)
+  const bounds = contentBounds ?? target.getContentBounds()
+  contentBounds = bounds
+  // One native cursor sample feeds both hover and the locked unlock hotspot.
+  const cursor = screen.getCursorScreenPoint()
+  const next = cursorIsOverWindow(cursor, bounds)
   if (next !== hovered) {
     hovered = next
     target.webContents.send('desktop-lyrics:hover-changed', next)
   }
-  if (settings.locked) setInteractive(cursorIsOverUnlock(target))
+  if (settings.locked) setInteractive(cursorIsOverUnlock(cursor, bounds))
 }
 
 function stopHoverTracking() {
@@ -125,8 +130,8 @@ function stopHoverTracking() {
 function startHoverTracking() {
   stopHoverTracking()
   updateHoverTracking()
-  // Native cursor tracking also works while a locked transparent window is click-through.
-  interactionTimer = setInterval(updateHoverTracking, 40)
+  // Native tracking covers transparent drag regions; unlocked windows can poll less often.
+  interactionTimer = setInterval(updateHoverTracking, settings.locked ? 40 : 100)
   interactionTimer.unref()
 }
 
@@ -179,6 +184,7 @@ function createWindow() {
   })
   lyricsWindow = created
   hovered = false
+  cacheContentBounds(created)
   created.setAlwaysOnTop(true, 'screen-saver')
   if (process.platform === 'darwin') created.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -192,14 +198,15 @@ function createWindow() {
     if (lyricsWindow !== created) return
     stopHoverTracking()
     lyricsWindow = undefined
+    contentBounds = undefined
     interactive = false
     hovered = false
     settings.enabled = false
     broadcastState()
     persist()
   })
-  created.on('move', scheduleBoundsSave)
-  created.on('resize', scheduleBoundsSave)
+  created.on('move', () => { cacheContentBounds(created); scheduleBoundsSave() })
+  created.on('resize', () => { cacheContentBounds(created); scheduleBoundsSave() })
   void created.loadURL(rendererUrl('/desktop-lyrics.html'))
 }
 
@@ -218,6 +225,7 @@ function closeWindow() {
   const target = lyricsWindow
   stopHoverTracking()
   lyricsWindow = undefined
+  contentBounds = undefined
   interactive = false
   hovered = false
   settings.enabled = false
@@ -245,6 +253,7 @@ function resizeWindow(width: number, height: number) {
   const x = Math.round(Math.min(Math.max(resized.x, area.x), area.x + area.width - resized.width))
   const y = Math.round(Math.min(Math.max(resized.y, area.y), area.y + area.height - resized.height))
   if (x !== resized.x || y !== resized.y) target.setPosition(x, y)
+  cacheContentBounds(target)
   scheduleBoundsSave()
 }
 
@@ -316,6 +325,7 @@ export function closeDesktopLyrics() {
   stopHoverTracking()
   const target = lyricsWindow
   lyricsWindow = undefined
+  contentBounds = undefined
   interactive = false
   hovered = false
   target?.destroy()

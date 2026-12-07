@@ -22,7 +22,7 @@ function onError(event: Event) {
 
 <template>
   <span class="cover-art" aria-hidden="true">
-    <img v-if="source" :key="source" :src="source" alt="" :loading="priority ? 'eager' : 'lazy'" @error="onError" />
+    <img v-if="source" :key="source" :src="source" alt="" :loading="priority ? 'eager' : 'lazy'" decoding="async" @error="onError" />
     <Music2 v-else :size="19" :stroke-width="1.6" />
   </span>
 </template>

@@ -1,6 +1,28 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { accountTextSurfaces, applySurfaceTones, averageColor, contrastRatio, coverMapping, inkFor, inkForCells, overWhite, relativeLuminance, toImageRect } from '../src/background-tone.ts'
+import { accountTextSurfaces, applySurfaceTones, averageColor, contrastRatio, coverMapping, inkFor, inkForCells, mutationAffectsTones, overWhite, relativeLuminance, toImageRect, toneSurfaces } from '../src/background-tone.ts'
+
+test('tone updates ignore virtualized rows but keep structural surface changes', () => {
+  const element = (tone = false, containsTone = false) => ({
+    nodeType: 1,
+    matches: (selector: string) => tone && selector === toneSurfaces,
+    querySelector: (selector: string) => containsTone && selector === toneSurfaces ? {} : null,
+  })
+  const record = (added: unknown[] = [], removed: unknown[] = []) =>
+    ({ addedNodes: added, removedNodes: removed }) as unknown as MutationRecord
+
+  const tone = element(true)
+  const container = element(false, true)
+  const text = { nodeType: 3 }
+  const row = element()
+  assert.equal(mutationAffectsTones([]), false)
+  assert.equal(mutationAffectsTones([record([text])]), false)
+  assert.equal(mutationAffectsTones([record([row])]), false)
+  assert.equal(mutationAffectsTones([record([tone])]), true)
+  assert.equal(mutationAffectsTones([record([], [tone])]), true)
+  assert.equal(mutationAffectsTones([record([container])]), true)
+  assert.equal(mutationAffectsTones([record([row], [tone])]), true)
+})
 
 test('cover layout maps a shell rectangle onto the image pixels behind it', () => {
   const mapping = coverMapping(1000, 500, 500, 500)
