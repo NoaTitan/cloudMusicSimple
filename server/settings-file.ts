@@ -16,7 +16,7 @@ export function parseSettings(text: string): Settings {
   try {
     const value: unknown = JSON.parse(text)
     const stored = value && typeof value === 'object' ? value as { playMode?: unknown; preferences?: unknown; desktopLyrics?: unknown } : {}
-    const playMode = stored.playMode === 'shuffle' ? 'shuffle' : 'loop'
+    const playMode = stored.playMode === 'shuffle' || stored.playMode === 'repeat-one' ? stored.playMode : 'loop'
     const preferences = parsePreferences(stored.preferences)
     const desktopLyrics = parseDesktopLyricsSettings(stored.desktopLyrics)
     return {

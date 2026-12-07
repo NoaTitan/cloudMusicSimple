@@ -287,7 +287,7 @@ export const useMusic = defineStore('music', () => {
 
   function previewSong(action: PlayerAction) {
     const { queue, index, mode: playMode } = playback.value
-    if (playMode !== 'loop' || !queue.length || index < 0) return undefined
+    if ((playMode !== 'loop' && playMode !== 'repeat-one') || !queue.length || index < 0) return undefined
     const offset = action.type === 'next' ? 1 : action.type === 'previous' ? -1 : 0
     return offset ? queue[(index + offset + queue.length) % queue.length] : undefined
   }

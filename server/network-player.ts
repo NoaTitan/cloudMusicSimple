@@ -54,7 +54,7 @@ export class NetworkPlayer {
       const change = this.playbackChange
       void this.run(async () => {
         if (change !== this.playbackChange) return
-        const next = this.order.advance(this.state.index)
+        const next = this.order.naturalAdvance(this.state.index)
         if (next >= 0) await this.play(this.state.queue, next)
         else this.apply({ playing: false, buffering: false, position: this.state.duration })
       }).catch(() => {

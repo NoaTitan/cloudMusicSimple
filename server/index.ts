@@ -141,7 +141,7 @@ export async function readAction(req: IncomingMessage): Promise<PlayerAction> {
       if (Number.isFinite(action.position) && action.position >= 0 && action.position <= 86400) return action
       break
     case 'mode':
-      if (action.mode === 'loop' || action.mode === 'shuffle') return action
+      if (action.mode === 'loop' || action.mode === 'shuffle' || action.mode === 'repeat-one') return action
       break
     case 'pause':
     case 'resume':

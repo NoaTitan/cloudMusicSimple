@@ -71,10 +71,12 @@ test('community results normalize playlist track metadata and upstream restricti
 })
 
 test('saved preferences survive reload, with safe defaults for corrupt or unavailable storage', () => {
-  const written = { reducedMotion: true, opaque: true, backgroundVeil: 35, sidebarCollapsed: true }
+  const written = { reducedMotion: true, opaque: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
   assert.deepEqual(readPreferences({ getItem: key => key === preferencesKey ? JSON.stringify(written) : null }), written)
   assert.deepEqual(readPreferences({ getItem: () => '{"volume":900,"opaque":"true"}' }), defaultPreferences)
-  assert.deepEqual(readPreferences({ getItem: () => '{"opaque":true,"reducedMotion":true}' }), { opaque: true, reducedMotion: true, backgroundVeil: 35, sidebarCollapsed: false })
+  assert.deepEqual(readPreferences({ getItem: () => '{"opaque":true,"reducedMotion":true}' }), { opaque: true, reducedMotion: true, backgroundVeil: 35, sidebarCollapsed: false, showTranslation: false })
+  assert.equal(readPreferences({ getItem: () => '{"showTranslation":true}' }).showTranslation, true)
+  assert.equal(readPreferences({ getItem: () => '{"showTranslation":"true"}' }).showTranslation, false)
   assert.deepEqual(readPreferences({ getItem: () => '{"backgroundVeil":500}' }), { ...defaultPreferences, backgroundVeil: 80 })
   assert.deepEqual(readPreferences({ getItem: () => '{"backgroundVeil":"40"}' }), defaultPreferences)
   assert.deepEqual(readPreferences({ getItem: () => 'bad json' }), defaultPreferences)
@@ -85,7 +87,7 @@ test('preference requests normalize valid values and reject invalid bodies', asy
   const request = (value: unknown) => ({
     async *[Symbol.asyncIterator]() { yield JSON.stringify(value) },
   }) as unknown as IncomingMessage
-  const written = { reducedMotion: true, opaque: true, backgroundVeil: 35, sidebarCollapsed: true }
+  const written = { reducedMotion: true, opaque: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
   const invalid = (error: unknown) => error instanceof ServiceError && error.code === 'INVALID_INPUT'
   assert.deepEqual(await readPreferencesBody(request(written)), written)
   assert.deepEqual(await readPreferencesBody(request({ backgroundVeil: 500 })), { ...defaultPreferences, backgroundVeil: 80 })
@@ -207,8 +209,9 @@ test('favorites distinguish an empty account from a missing system playlist or t
   await assert.rejects(() => community.favorite(), upstreamError)
 })
 
-test('saved settings fall back to list loop for missing, invalid or corrupt content', () => {
+test('saved settings preserve supported play modes and fall back to list loop for invalid content', () => {
   assert.deepEqual(parseSettings('{"playMode":"shuffle"}'), { playMode: 'shuffle' })
+  assert.deepEqual(parseSettings('{"playMode":"repeat-one"}'), { playMode: 'repeat-one' })
   assert.deepEqual(parseSettings('{"playMode":"loop"}'), { playMode: 'loop' })
   assert.deepEqual(parseSettings('{"playMode":"order"}'), { playMode: 'loop' })
   assert.deepEqual(parseSettings('{}'), { playMode: 'loop' })
@@ -216,7 +219,7 @@ test('saved settings fall back to list loop for missing, invalid or corrupt cont
 })
 
 test('saved settings preserve preferences when play mode and interface settings change', () => {
-  const preferences = { reducedMotion: true, opaque: true, backgroundVeil: 35, sidebarCollapsed: true }
+  const preferences = { reducedMotion: true, opaque: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
   const settings = { playMode: 'shuffle' as const, preferences }
   assert.deepEqual(parseSettings(JSON.stringify(settings)), settings)
   assert.deepEqual(parseSettings('{"playMode":"loop","preferences":"bad"}'), { playMode: 'loop' })
@@ -251,6 +254,25 @@ test('network playback follows the play mode on natural end and a mode change ke
   const shuffled = await player.act({ type: 'pause' }, catalog, true)
   assert.notEqual(shuffled.song?.id, ids[1])
   assert.ok(ids.slice(0, 3).includes(shuffled.song?.id ?? ''))
+})
+
+test('single repeat replays the current track on natural end while manual controls still change tracks', async () => {
+  const { player, catalog, emit } = createPlayer(3, 'repeat-one')
+  await player.act({ type: 'play-all', ids: ids.slice(0, 3) }, catalog, true)
+  emit({ event: 'file-loaded' })
+  emit({ event: 'end-file', reason: 'eof' })
+
+  const repeated = await player.act({ type: 'pause' }, catalog, true)
+  assert.equal(repeated.mode, 'repeat-one')
+  assert.equal(repeated.song?.id, ids[0])
+  assert.equal(repeated.index, 0)
+
+  const next = await player.act({ type: 'next' }, catalog, true)
+  assert.equal(next.song?.id, ids[1])
+  assert.equal((await player.act({ type: 'previous' }, catalog, true)).song?.id, ids[0])
+
+  emit({ event: 'end-file', reason: 'eof' })
+  assert.equal((await player.act({ type: 'pause' }, catalog, true)).song?.id, ids[0])
 })
 
 test('playback polls reuse a queue version until the queue is replaced, appended to or reset', async () => {
@@ -367,6 +389,7 @@ test('playback requests accept whole lists and queue positions, and reject malfo
   assert.deepEqual(await readAction(request({ type: 'play', ids: ['1', '2', '3'], start: '2' })), { type: 'play', ids: ['1', '2', '3'], start: '2' })
   assert.deepEqual(await readAction(request({ type: 'play-all', ids: ['1'] })), { type: 'play-all', ids: ['1'] })
   assert.deepEqual(await readAction(request({ type: 'select', index: 2 })), { type: 'select', index: 2 })
+  assert.deepEqual(await readAction(request({ type: 'mode', mode: 'repeat-one' })), { type: 'mode', mode: 'repeat-one' })
   await assert.rejects(readAction(request({ type: 'play', ids: ['1'], start: 7 })), invalid)
   await assert.rejects(readAction(request({ type: 'play', ids: [] })), invalid)
   await assert.rejects(readAction(request({ type: 'enqueue', ids: ['1'], start: '1' })), invalid)

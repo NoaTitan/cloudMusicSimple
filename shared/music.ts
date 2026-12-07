@@ -1,4 +1,4 @@
-export type PlayMode = 'loop' | 'shuffle'
+export type PlayMode = 'loop' | 'shuffle' | 'repeat-one'
 export type Availability = 'available' | 'preview' | 'unavailable' | 'unknown'
 
 export interface Preferences {
@@ -6,6 +6,8 @@ export interface Preferences {
   opaque: boolean
   backgroundVeil: number
   sidebarCollapsed: boolean
+  /** Whether the playback page shows translated lyric lines. */
+  showTranslation: boolean
 }
 
 export interface DesktopLyricsBounds {
@@ -71,6 +73,7 @@ export const defaultPreferences: Preferences = {
   opaque: false,
   backgroundVeil: 35,
   sidebarCollapsed: false,
+  showTranslation: false,
 }
 
 export function parsePreferences(value: unknown): Preferences | null {
@@ -84,6 +87,7 @@ export function parsePreferences(value: unknown): Preferences | null {
     opaque: stored.opaque === true,
     backgroundVeil,
     sidebarCollapsed: stored.sidebarCollapsed === true,
+    showTranslation: stored.showTranslation === true,
   }
 }
 

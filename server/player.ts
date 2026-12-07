@@ -58,7 +58,7 @@ export class PlayOrder {
 
   advance(index: number) {
     if (this.length === 0) return -1
-    if (this.mode === 'loop') return (this.valid(index) + 1) % this.length
+    if (this.mode === 'loop' || this.mode === 'repeat-one') return (this.valid(index) + 1) % this.length
     this.locate(index)
     if (this.cursor + 1 < this.order.length) {
       this.cursor += 1
@@ -68,9 +68,16 @@ export class PlayOrder {
     return this.order[Math.min(1, this.order.length - 1)]
   }
 
+  /** Natural playback repeats only the current track in single-repeat mode. */
+  naturalAdvance(index: number) {
+    if (this.length === 0) return -1
+    if (this.mode === 'repeat-one') return this.valid(index)
+    return this.advance(index)
+  }
+
   rewind(index: number) {
     if (this.length === 0) return -1
-    if (this.mode === 'loop') return (this.valid(index) - 1 + this.length) % this.length
+    if (this.mode === 'loop' || this.mode === 'repeat-one') return (this.valid(index) - 1 + this.length) % this.length
     this.locate(index)
     this.cursor = this.cursor === 0 ? this.order.length - 1 : this.cursor - 1
     return this.order[this.cursor]

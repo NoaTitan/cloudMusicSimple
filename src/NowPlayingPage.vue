@@ -13,7 +13,11 @@ const coverUrl = computed(() => displayedSong.value?.artwork?.url)
 const lyrics = shallowRef<Lyrics>()
 const lyricLines = computed(() => lyrics.value?.lines ?? [])
 const hasTranslation = computed(() => lyricLines.value.some(line => line.translation))
-const showTranslation = ref(false)
+// Keep this playback-page choice persistent and independent from desktop lyrics.
+const showTranslation = computed({
+  get: () => store.preferences.showTranslation,
+  set: value => store.setPreference('showTranslation', value),
+})
 const timed = computed(() => lyrics.value?.timed ?? false)
 const activeIndex = computed(() => timed.value ? activeLineIndex(lyricLines.value, store.position * 1000) : -1)
 const loading = ref(false)

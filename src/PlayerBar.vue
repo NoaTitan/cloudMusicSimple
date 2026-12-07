@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Captions, Heart, ListMusic, LoaderCircle, Pause, Play, Repeat, Shuffle, SkipBack, SkipForward, X } from 'lucide-vue-next'
+import { Captions, Heart, ListMusic, LoaderCircle, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, X } from 'lucide-vue-next'
 import CoverArt from './CoverArt.vue'
 import PlaybackQueue from './PlaybackQueue.vue'
-import type { Song } from '../shared/music'
+import type { PlayMode, Song } from '../shared/music'
 import { useMusic } from './store'
 
 const store = useMusic()
@@ -24,7 +24,18 @@ const position = computed(() => {
 })
 const time = (value: number) => `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, '0')}`
 const liked = computed(() => Boolean(displayedSong.value && store.liked.has(displayedSong.value.id)))
-const shuffled = computed(() => store.playback.mode === 'shuffle')
+const modeLabels: Record<PlayMode, string> = {
+  loop: '列表循环',
+  shuffle: '随机播放',
+  'repeat-one': '单曲循环',
+}
+const modeLabel = computed(() => modeLabels[store.playback.mode])
+
+function cyclePlayMode() {
+  const mode = store.playback.mode
+  const next = mode === 'loop' ? 'shuffle' : mode === 'shuffle' ? 'repeat-one' : 'loop'
+  void store.act({ type: 'mode', mode: next })
+}
 
 async function togglePlayback() {
   if (song.value) await store.act({ type: active.value ? 'pause' : 'resume' })
@@ -118,7 +129,7 @@ onBeforeUnmount(() => {
       <div class="player-actions">
         <button v-if="displayedSong && store.authenticated" class="icon-button like-button" :aria-pressed="liked" :aria-label="(liked ? '取消喜欢 ' : '喜欢 ') + displayedSong.title" @click="store.setLiked(displayedSong.id, !liked)"><Heart :size="18" :fill="liked ? 'currentColor' : 'none'" /></button>
         <button v-if="canUseDesktopLyrics" class="icon-button desktop-lyrics-button" :aria-pressed="desktopLyricsOpen" :aria-label="desktopLyricsOpen ? '关闭桌面歌词' : '开启桌面歌词'" :title="desktopLyricsOpen ? '关闭桌面歌词' : '开启桌面歌词'" @click="toggleDesktopLyrics"><Captions :size="18" /></button>
-        <button class="icon-button mode-button" :aria-label="shuffled ? '播放模式：随机播放' : '播放模式：列表循环'" @click="store.act({ type: 'mode', mode: shuffled ? 'loop' : 'shuffle' })"><Shuffle v-if="shuffled" :size="18" /><Repeat v-else :size="18" /></button>
+        <button class="icon-button mode-button" :aria-label="`播放模式：${modeLabel}`" :title="`播放模式：${modeLabel}`" @click="cyclePlayMode"><Repeat1 v-if="store.playback.mode === 'repeat-one'" :size="18" /><Shuffle v-else-if="store.playback.mode === 'shuffle'" :size="18" /><Repeat v-else :size="18" /></button>
         <button ref="queueButton" class="icon-button queue-button" :aria-pressed="queueOpen" aria-label="播放队列" @click="toggleQueue"><ListMusic :size="18" /></button>
       </div>
     </footer>
