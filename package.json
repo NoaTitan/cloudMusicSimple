@@ -5,10 +5,12 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "node server/start.mjs",
+    "predev:electron": "node scripts/build-mac-toolbar.mjs",
     "dev:electron": "vite --config vite.electron.config.ts",
     "preview": "node server/start.mjs --preview",
     "check": "vue-tsc --noEmit",
     "build": "vue-tsc --noEmit && vite build",
+    "prebuild:desktop": "node scripts/build-mac-toolbar.mjs",
     "build:desktop": "vue-tsc --noEmit && vite build --config vite.electron.config.ts",
     "package": "npm run build:desktop && electron-builder --win nsis",
     "package:mac": "install-electron && sh scripts/prepare-mpv-mac.sh && npm run build:desktop && electron-builder --mac dmg --arm64",

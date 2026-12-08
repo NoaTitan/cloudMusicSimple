@@ -1,19 +1,26 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CalendarDays, ChevronDown, CircleUserRound, Heart, LibraryBig, LogIn, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Settings2, X } from 'lucide-vue-next'
 import appIcon from '../assets/icon.png'
 import CoverArt from './CoverArt.vue'
 import PlayerBar from './PlayerBar.vue'
 import TitleBar from './TitleBar.vue'
+import type { DesktopWindowState } from './desktop-window'
 import { useMusic } from './store'
 import { accountTextSurfaces, applySurfaceTones, clearSurfaceTones, loadToneImage, mutationAffectsTones, type ToneImage } from './background-tone'
 
 const store = useMusic()
 const usesCustomTitleBar = window.desktopWindow?.usesCustomTitleBar === true
+const macWindow = window.desktopWindow?.usesCustomTitleBar === false ? window.desktopWindow : undefined
+const macWindowState = shallowRef<DesktopWindowState>()
+let unsubscribeWindowState: (() => void) | undefined
 const route = useRoute()
 const router = useRouter()
 const search = ref('')
+const searchInput = ref<HTMLInputElement>()
+const searchComposing = ref(false)
+let imeKey = false
 const accountOpen = ref(false)
 const navOpen = ref(false)
 const accountButton = ref<HTMLButtonElement>()
@@ -26,6 +33,7 @@ const immersive = computed(() => route.name === 'now-playing')
 const shellStyle = computed(() => {
   const cover = store.pendingSong ?? store.playback.song
   return {
+    '--window-radius': macWindowState.value ? `${macWindowState.value.windowCornerRadius}px` : undefined,
     '--app-background': immersive.value ? 'none' : store.background ? `url("${store.background}") center / cover no-repeat` : 'none',
     '--app-veil': immersive.value ? 'none' : store.background && veil.value > 0 ? `linear-gradient(rgba(255, 255, 255, ${veil.value}), rgba(255, 255, 255, ${veil.value}))` : 'none',
     '--cover-image': immersive.value && cover?.artwork?.url ? `url("${cover.artwork.url}")` : 'none',
@@ -71,8 +79,28 @@ watch([playbackVisible, () => store.session.status], ([visible, status]) => {
 })
 
 function submitSearch() {
+  if (searchComposing.value || imeKey) return
   const keyword = search.value.trim()
   void router.push({ name: 'search', query: keyword ? { q: keyword } : {} })
+}
+
+function trackSearchKey(event: KeyboardEvent) {
+  // macOS can end composition before the Enter key submits the form. Only suppress that keystroke.
+  imeKey = searchComposing.value || event.isComposing || event.keyCode === 229
+}
+
+function clearSearch() {
+  search.value = ''
+  if (route.name === 'search') void router.push({ name: 'search' })
+  searchInput.value?.focus()
+}
+
+function openLogin() {
+  accountOpen.value = true
+  void nextTick(() => accountPanel.value?.focus({ preventScroll: true }))
+  // Check the actual expiry on click, even if the countdown slept while the window was hidden.
+  clock.value = Date.now()
+  if (!store.authenticated && !store.accountBusy && !qrImage.value) void store.connect()
 }
 
 function toggleSidebar() {
@@ -165,6 +193,11 @@ watch([() => store.background, () => store.preferences.backgroundVeil, () => sto
 watch(() => route.fullPath, scheduleTone)
 
 onMounted(() => {
+  if (macWindow) {
+    // Full-screen traffic lights move to the system's revealable toolbar.
+    unsubscribeWindowState = macWindow.onStateChanged(state => { macWindowState.value = state })
+    void macWindow.getState().then(state => { macWindowState.value ??= state })
+  }
   void store.loadPreferences()
   void store.loadBackground()
   toneObserver = new MutationObserver(records => {
@@ -180,6 +213,7 @@ onMounted(() => {
   document.addEventListener('keydown', onKey)
 })
 onBeforeUnmount(() => {
+  unsubscribeWindowState?.()
   toneObserver?.disconnect()
   toneRequest = undefined
   window.removeEventListener('resize', scheduleTone)
@@ -195,7 +229,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="shell" class="app-shell" :class="{ 'opaque-ui': store.preferences.opaque, 'reduced-motion': store.preferences.reducedMotion, 'desktop-shell': usesCustomTitleBar, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.opaque ? 'dark' : 'light') : undefined" :style="shellStyle">
+  <div ref="shell" class="app-shell" :class="{ 'opaque-ui': store.preferences.opaque, 'reduced-motion': store.preferences.reducedMotion, 'desktop-shell': usesCustomTitleBar, 'mac-shell': macWindow, 'native-full-screen': macWindowState?.fullScreen, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.opaque ? 'dark' : 'light') : undefined" :style="shellStyle">
     <TitleBar v-if="usesCustomTitleBar" />
     <div v-if="navOpen && !immersive" class="nav-scrim" @click="navOpen = false"></div>
     <aside v-if="!immersive" id="app-sidebar" class="sidebar glass" :class="{ 'nav-open': navOpen }" @transitionend.self="updateResizedSidebar">
@@ -207,7 +241,7 @@ onBeforeUnmount(() => {
             <PanelLeftOpen class="brand-action brand-action-expand" :size="22" />
           </span>
         </button>
-        <span class="brand-text">CloudMusic<small>SIMPLE PLAYER</small></span>
+        <span class="brand-text">CloudMusic</span>
       </div>
       <nav aria-label="音乐导航">
         <span class="nav-label">音乐</span>
@@ -232,17 +266,18 @@ onBeforeUnmount(() => {
     <div :key="immersive ? 'now-playing' : 'library'" class="main-shell">
       <header v-if="!immersive" class="topbar">
         <button class="icon-button mobile-menu" :aria-expanded="navOpen" aria-label="打开音乐导航" @click="navOpen = !navOpen"><Menu :size="22" /></button>
-        <form class="search-form glass" role="search" @submit.prevent="submitSearch">
+        <form class="search-form glass" role="search" @submit.prevent="submitSearch" @keydown="trackSearchKey" @pointerdown="imeKey = false">
           <Search :size="18" />
-          <input v-model="search" aria-label="搜索歌曲" placeholder="搜索歌曲、歌手或专辑" maxlength="100" />
-          <button v-if="search" class="icon-button search-clear" type="button" aria-label="清空搜索" @click="search = ''; if (route.name === 'search') submitSearch()"><X :size="14" /></button>
-          <button v-else class="search-submit" type="submit" aria-label="提交搜索"><span>搜索</span></button>
+          <input ref="searchInput" v-model="search" aria-label="搜索歌曲" placeholder="搜索歌曲、歌手或专辑" maxlength="100"
+            @compositionstart="searchComposing = true" @compositionend="searchComposing = false" />
+          <button v-if="search" class="icon-button search-clear" type="button" aria-label="清空搜索" @click="clearSearch"><X :size="14" /></button>
+          <button class="search-submit" type="submit" aria-label="提交搜索"><span>搜索</span></button>
         </form>
         <button ref="accountButton" class="account-button glass" :aria-expanded="accountOpen" aria-label="账号与设置" @click="accountOpen = !accountOpen">
           <span class="avatar"><img v-if="store.session.profile?.avatar" :src="store.session.profile.avatar" alt="" /><CircleUserRound v-else :size="18" /></span>
           <span>{{ label }}</span><ChevronDown :size="14" />
         </button>
-        <div v-if="accountOpen" ref="accountPanel" class="account-panel glass">
+        <div v-if="accountOpen" ref="accountPanel" class="account-panel glass" role="region" aria-label="账号与设置" tabindex="-1">
           <div class="account-title"><Settings2 :size="18" /><strong>账号与设置</strong></div>
           <p class="account-status" role="status">{{ store.session.status === 'ready' ? '已连接网易云音乐' : store.accountBusy ? '正在生成二维码…' : qrImage ? '请用手机网易云音乐 App 扫描下方二维码' : store.session.status === 'authorizing' || store.session.status === 'expired' ? '授权已过期，请重新生成二维码' : '扫码连接你的网易云账号' }}</p>
           <div v-if="qrImage" class="account-qr">
@@ -269,7 +304,7 @@ onBeforeUnmount(() => {
           <p v-if="store.backgroundError" class="account-error" role="alert">{{ store.backgroundError }}</p>
         </div>
       </header>
-      <main id="main" tabindex="0" @scroll.passive="updateScrolledBackdrop"><RouterView /></main>
+      <main id="main" tabindex="0" @scroll.passive="updateScrolledBackdrop"><RouterView @request-login="openLogin" /></main>
     </div>
     <PlayerBar />
   </div>

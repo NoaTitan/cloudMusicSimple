@@ -1,6 +1,10 @@
 import type { DesktopLyricsState } from '../shared/music'
 
-export {}
+export interface DesktopWindowState {
+  maximized: boolean
+  fullScreen: boolean
+  windowCornerRadius: number
+}
 
 declare global {
   interface Window {
@@ -9,8 +13,8 @@ declare global {
       minimize(): void
       toggleMaximize(): void
       close(): void
-      getState(): Promise<{ maximized: boolean }>
-      onStateChanged(listener: (state: { maximized: boolean }) => void): () => void
+      getState(): Promise<DesktopWindowState>
+      onStateChanged(listener: (state: DesktopWindowState) => void): () => void
     }
     desktopLyrics?: {
       open(): Promise<DesktopLyricsState>

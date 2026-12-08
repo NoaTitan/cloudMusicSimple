@@ -1,16 +1,15 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { DesktopLyricsState } from '../shared/music'
-
-type WindowState = { maximized: boolean }
+import type { DesktopWindowState } from '../src/desktop-window'
 
 contextBridge.exposeInMainWorld('desktopWindow', {
   usesCustomTitleBar: process.platform !== 'darwin',
   minimize: () => ipcRenderer.send('window:minimize'),
   toggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
   close: () => ipcRenderer.send('window:close'),
-  getState: () => ipcRenderer.invoke('window:get-state') as Promise<WindowState>,
-  onStateChanged: (listener: (state: WindowState) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, state: WindowState) => listener(state)
+  getState: () => ipcRenderer.invoke('window:get-state') as Promise<DesktopWindowState>,
+  onStateChanged: (listener: (state: DesktopWindowState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: DesktopWindowState) => listener(state)
     ipcRenderer.on('window:state-changed', handler)
     return () => ipcRenderer.removeListener('window:state-changed', handler)
   },

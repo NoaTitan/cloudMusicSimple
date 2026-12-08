@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
+import { createRequire } from 'node:module'
 import { extname, join, normalize, sep } from 'node:path'
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from 'electron'
 import { closeAudio, playerHost, playerOrigin, serveApi, setPlayerPort } from '../server/index.ts'
@@ -24,8 +25,9 @@ const contentTypes: Record<string, string> = {
 
 const root = join(app.getAppPath(), 'dist')
 const preload = join(app.getAppPath(), 'dist-electron', 'preload.cjs')
-const minWidth = 1024
-const minHeight = 720
+const isMac = process.platform === 'darwin'
+const hasMacToolbarCorners = isMac && Number.parseInt(process.getSystemVersion(), 10) >= 26
+let windowCornerRadius = isMac ? (hasMacToolbarCorners ? 16 : 10) : 0
 let server: Server | undefined
 let window: InstanceType<typeof BrowserWindow> | undefined
 let tray: InstanceType<typeof Tray> | undefined
@@ -74,9 +76,15 @@ function isMainWindowEvent(event: Electron.IpcMainEvent | Electron.IpcMainInvoke
   return Boolean(window && event.senderFrame === event.sender.mainFrame && BrowserWindow.fromWebContents(event.sender) === window)
 }
 
+// Native fullscreen moves the traffic lights into the system toolbar above our content.
+function windowState(target?: BrowserWindow) {
+  const fullScreen = target?.isFullScreen() ?? false
+  return { maximized: target?.isMaximized() ?? false, fullScreen, windowCornerRadius: fullScreen ? 0 : windowCornerRadius }
+}
+
 function sendWindowState() {
   if (!window || window.webContents.isDestroyed()) return
-  window.webContents.send('window:state-changed', { maximized: window.isMaximized() })
+  window.webContents.send('window:state-changed', windowState(window))
 }
 
 function showWindow() {
@@ -124,31 +132,43 @@ function registerWindowControls() {
   ipcMain.on('window:close', event => {
     if (isMainWindowEvent(event)) window?.close()
   })
-  ipcMain.handle('window:get-state', event => {
-    if (!isMainWindowEvent(event)) return { maximized: false }
-    return { maximized: window?.isMaximized() ?? false }
-  })
+  ipcMain.handle('window:get-state', event => windowState(isMainWindowEvent(event) ? window : undefined))
 }
 
 function createWindow() {
   const created = new BrowserWindow({
     width: 1280,
     height: 720,
-    minWidth,
-    minHeight,
+    minWidth: isMac ? 780 : 1024,
+    minHeight: isMac ? 540 : 720,
     title: 'CloudMusic Simple',
     backgroundColor: '#f4f4f6',
-    // AppKit lays out the title and traffic lights together above the web content.
-    titleBarStyle: process.platform === 'darwin' ? 'default' : 'hidden',
+    // Let web content reach the top edge while AppKit draws the window corners and controls.
+    titleBarStyle: 'hidden',
+    ...(isMac && { trafficLightPosition: { x: 19, y: 19 } }),
     titleBarOverlay: false,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload },
   })
+  if (hasMacToolbarCorners) {
+    // Electron exposes its NSView handle but only AppKit can select the unified toolbar outline.
+    const directory = app.isPackaged ? join(process.resourcesPath, 'native') : join(app.getAppPath(), '.local/mac-window')
+    try {
+      const attachToolbar: (view: Buffer) => void = createRequire(import.meta.url)(join(directory, 'window-toolbar.node'))
+      attachToolbar(created.getNativeWindowHandle())
+      windowCornerRadius = 26
+    } catch (error) {
+      // Keep the transparent title bar and ordinary native corners if the module cannot load.
+      console.warn('无法启用 macOS 原生工具栏', error)
+    }
+  }
   window = created
   created.removeMenu()
   created.on('ready-to-show', sendWindowState)
   created.on('maximize', sendWindowState)
   created.on('unmaximize', sendWindowState)
   created.on('restore', sendWindowState)
+  created.on('enter-full-screen', sendWindowState)
+  created.on('leave-full-screen', sendWindowState)
   created.on('close', event => {
     if (quitting) return
     event.preventDefault()
