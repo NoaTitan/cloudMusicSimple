@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import type { IncomingMessage } from 'node:http'
 import { test, type TestContext } from 'node:test'
 import { emptyPlayback, playbackPosition, type PlayMode, type Song } from '../shared/music.ts'
-import { CommunityMusic, communitySong, communitySource, likeParams, sessionCookie } from '../server/community.ts'
+import { CommunityMusic, communitySong, communitySource, likeParams, playlistItem, sessionCookie } from '../server/community.ts'
 import { readAction, readPreferencesBody } from '../server/index.ts'
 import type { MpvEvent } from '../server/mpv.ts'
 import { NetworkPlayer } from '../server/network-player.ts'
@@ -147,6 +147,88 @@ test('an mpv event that lands during a playback sample is never overwritten by t
 test('like requests send the string flag the community module expects', () => {
   assert.deepEqual(likeParams('347230', '42', true), { id: '347230', uid: '42', like: 'true' })
   assert.deepEqual(likeParams('347230', '42', false), { id: '347230', uid: '42', like: 'false' })
+})
+
+test('playlist normalization accepts recommendation covers and rejects malformed entries', () => {
+  assert.deepEqual(playlistItem({
+    id: 1,
+    name: '推荐歌单',
+    picUrl: 'http://p1.music.126.net/recommend.jpg',
+    trackCount: 12,
+  }), {
+    id: '1',
+    title: '推荐歌单',
+    count: 12,
+    description: undefined,
+    artwork: { url: 'https://p1.music.126.net/recommend.jpg' },
+  })
+  assert.deepEqual(playlistItem({
+    id: 2,
+    name: '精品歌单',
+    coverImgUrl: 'https://p2.music.126.net/highquality.jpg',
+    description: '精选',
+    trackCount: 0,
+  }), {
+    id: '2',
+    title: '精品歌单',
+    count: 0,
+    description: '精选',
+    artwork: { url: 'https://p2.music.126.net/highquality.jpg' },
+  })
+  assert.equal(playlistItem({ id: 'bad', name: '无效' }), undefined)
+  assert.equal(playlistItem({ id: 3 }), undefined)
+  assert.equal(playlistItem({ id: 3, name: '无封面', picUrl: 'https://example.com/cover.jpg' })?.artwork, undefined)
+})
+
+test('discover playlists aggregate first-screen recommendations in source order', async t => {
+  const calls: Array<[string, Record<string, unknown>]> = []
+  const daily = Array.from({ length: 14 }, (_, index) => ({
+    id: index + 1,
+    name: `每日 ${index + 1}`,
+    picUrl: 'http://p1.music.126.net/daily.jpg',
+  }))
+  const community = communityFixture(t, (name, options) => {
+    calls.push([name, options])
+    switch (name) {
+      case 'recommend_resource':
+        return { recommend: daily }
+      case 'personalized':
+        assert.equal(options.limit, 12)
+        return { result: [
+          { id: 101, name: '个性 1', picUrl: 'http://p1.music.126.net/p1.jpg' },
+          { id: 101, name: '重复', picUrl: 'http://p1.music.126.net/p1.jpg' },
+          { id: 102, name: '个性 2', picUrl: 'http://p1.music.126.net/p2.jpg' },
+        ] }
+      case 'top_playlist_highquality':
+        assert.equal(options.limit, 12)
+        return { playlists: [{ id: 201, name: '精品', coverImgUrl: 'https://p2.music.126.net/hq.jpg' }] }
+      default:
+        assert.fail(`Unexpected upstream endpoint: ${name}`)
+    }
+  })
+
+  const result = await community.discoverPlaylists()
+  assert.deepEqual(calls.map(([name]) => name), ['recommend_resource', 'personalized', 'top_playlist_highquality'])
+  assert.deepEqual(result.daily.map(item => item.id), daily.slice(0, 12).map(item => String(item.id)))
+  assert.deepEqual(result.personalized.map(item => item.id), ['101', '102'])
+  assert.deepEqual(result.highQuality.map(item => item.id), ['201'])
+})
+
+test('discover playlists require an account and propagate upstream failures', async t => {
+  const unauthenticated = new CommunityMusic()
+  const unauthenticatedTransport = unauthenticated as unknown as {
+    requireAccount(): Promise<{ id: string }>
+  }
+  t.mock.method(unauthenticatedTransport, 'requireAccount', async () => {
+    throw new ServiceError(401, 'AUTH', '网易云登录已失效')
+  })
+  await assert.rejects(() => unauthenticated.discoverPlaylists(), error => error instanceof ServiceError && error.code === 'AUTH')
+
+  const community = communityFixture(t, name => {
+    if (name === 'personalized') throw new ServiceError(502, 'UPSTREAM', '网易云请求暂时失败')
+    return {}
+  })
+  await assert.rejects(() => community.discoverPlaylists(), error => error instanceof ServiceError && error.code === 'UPSTREAM')
 })
 
 function communityFixture(t: TestContext, data: (name: string, options: Record<string, unknown>) => unknown) {

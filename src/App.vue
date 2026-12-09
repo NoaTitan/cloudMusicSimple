@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { CalendarDays, ChevronDown, CircleUserRound, Heart, LibraryBig, LogIn, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Settings2, X } from 'lucide-vue-next'
+import { CalendarDays, ChevronDown, CircleUserRound, Compass, Heart, LibraryBig, LogIn, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Settings2, X } from 'lucide-vue-next'
 import appIcon from '../assets/icon.png'
 import CoverArt from './CoverArt.vue'
 import PlayerBar from './PlayerBar.vue'
@@ -246,6 +246,7 @@ onBeforeUnmount(() => {
       <nav aria-label="音乐导航">
         <span class="nav-label">音乐</span>
         <RouterLink class="nav-link" to="/daily" aria-label="每日推荐" title="每日推荐"><CalendarDays :size="19" /><span class="nav-text">每日推荐</span></RouterLink>
+        <RouterLink class="nav-link" to="/discover" aria-label="发现歌单" title="发现歌单"><Compass :size="19" /><span class="nav-text">发现歌单</span></RouterLink>
         <RouterLink class="nav-link" to="/favorites" aria-label="我喜欢的音乐" title="我喜欢的音乐"><Heart :size="19" /><span class="nav-text">我喜欢的音乐</span></RouterLink>
 
         <span class="nav-label playlist-label">歌单</span>

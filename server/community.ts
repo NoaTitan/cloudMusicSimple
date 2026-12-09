@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import QRCode from 'qrcode'
-import type { PlayerAction, PlayMode, Playlist, PlaylistDetail, Session, Song, TrackList } from '../shared/music.ts'
+import type { PlayerAction, PlayMode, Playlist, PlaylistDetail, PlaylistRecommendations, Session, Song, TrackList } from '../shared/music.ts'
 import { normalizeLyrics } from '../shared/lyrics.ts'
 import { NetworkPlayer, type SoundSource } from './network-player.ts'
 import { ServiceError } from './player.ts'
@@ -85,13 +85,27 @@ export function communitySource(value: unknown): SoundSource | undefined {
   return { url, trial: { start, end } }
 }
 
-function playlistItem(value: unknown): Playlist | undefined {
+export function playlistItem(value: unknown): Playlist | undefined {
   const playlist = record(value)
   const id = idOf(playlist.id)
   const title = string(playlist.name)
   if (!id || !title) return
-  const cover = mediaUrl(playlist.coverImgUrl)
+  const cover = mediaUrl(playlist.coverImgUrl ?? playlist.picUrl)
   return { id, title, count: number(playlist.trackCount), description: string(playlist.description), artwork: cover ? { url: cover } : undefined }
+}
+
+function playlistItems(value: unknown): Playlist[] {
+  const seen = new Set<string>()
+  const items: Playlist[] = []
+  for (const row of list(value)) {
+    const item = playlistItem(row)
+    if (!item || seen.has(item.id)) continue
+    seen.add(item.id)
+    items.push(item)
+    // Keep the first screen compact and consistent across recommendation sources.
+    if (items.length === 12) break
+  }
+  return items
 }
 
 function errorFor(code: unknown) {
@@ -347,6 +361,20 @@ export class CommunityMusic {
       }
     }
     return [...all.values()]
+  }
+
+  async discoverPlaylists(): Promise<PlaylistRecommendations> {
+    await this.requireAccount()
+    const [daily, personalized, highQuality] = await Promise.all([
+      this.data('recommend_resource'),
+      this.data('personalized', { limit: 12 }),
+      this.data('top_playlist_highquality', { limit: 12 }),
+    ])
+    return {
+      daily: playlistItems(daily.recommend),
+      personalized: playlistItems(personalized.result),
+      highQuality: playlistItems(highQuality.playlists),
+    }
   }
 
   async playlist(id: string): Promise<PlaylistDetail> {

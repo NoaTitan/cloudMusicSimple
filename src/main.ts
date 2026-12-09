@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
+import DiscoverPlaylistsPage from './DiscoverPlaylistsPage.vue'
 import MusicPage from './MusicPage.vue'
 import NowPlayingPage from './NowPlayingPage.vue'
 import { useMusic } from './store'
@@ -13,6 +14,7 @@ const router = createRouter({
   routes: [
     { path: '/', redirect: '/daily' },
     { path: '/daily', name: 'daily', component: MusicPage },
+    { path: '/discover', name: 'discover', component: DiscoverPlaylistsPage },
     { path: '/favorites', name: 'favorites', component: MusicPage },
     { path: '/search', name: 'search', component: MusicPage },
     { path: '/playlist/:id', name: 'playlist', component: MusicPage },

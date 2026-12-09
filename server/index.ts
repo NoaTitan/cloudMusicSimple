@@ -223,6 +223,8 @@ async function route(req: IncomingMessage): Promise<unknown> {
       return community.favorite()
     case 'GET /api/playlists':
       return community.collected()
+    case 'GET /api/discover/playlists':
+      return community.discoverPlaylists()
     case 'GET /api/search': {
       const query = (url.searchParams.get('q') ?? '').trim().slice(0, 100)
       return query ? community.search(query) : trackList([])

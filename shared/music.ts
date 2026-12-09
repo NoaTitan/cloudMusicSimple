@@ -123,6 +123,12 @@ export interface PlaylistDetail extends TrackList {
   playlist: Playlist
 }
 
+export interface PlaylistRecommendations {
+  daily: Playlist[]
+  personalized: Playlist[]
+  highQuality: Playlist[]
+}
+
 export interface LyricLine {
   timeMs?: number
   text: string

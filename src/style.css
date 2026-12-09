@@ -299,6 +299,16 @@ img { display: block; max-width: 100%; }
 .empty-state { min-height: 166px; padding: 25px 18px; display: flex; flex-direction: column; gap: 8px; justify-content: center; align-items: center; text-align: center; position: relative; border-radius: var(--radius-card); color: var(--muted); font-size: 14px; }
 .empty-state strong { color: var(--ink); font-size: 15px; }
 .notice { padding: 11px 14px; margin-bottom: 9px; border-radius: var(--radius-control); background: var(--hover); color: var(--muted); font-size: 13px; }
+.discover-page .subpage-intro > div:nth-child(2) { min-width: 0; flex: 1; }
+.discover-actions { flex: none; margin-left: auto; }
+.discover-actions small { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.playlist-section { margin-top: 26px; }
+.playlist-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 16px; }
+.playlist-card { min-width: 0; display: flex; flex-direction: column; gap: 7px; padding: 10px; border-radius: var(--radius-card); transition: background .18s ease; }
+.playlist-card:hover { background: var(--hover); }
+.playlist-card .cover-art { width: 100%; height: auto; aspect-ratio: 1; border-radius: var(--radius-card); }
+.playlist-card strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 650; }
+.playlist-card small { color: var(--muted); font-size: 12px; }
 .spinner { width: 19px; height: 19px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--brand); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -400,6 +410,11 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   .mobile-menu { display: inline-grid !important; }
   .account-button > span:nth-child(2) { display: none; }
   .page-intro { margin-top: 22px; }
+  /* Keep recommendation cards two-up on narrow screens instead of collapsing to one column. */
+  .discover-page .subpage-intro { gap: 12px; }
+  .discover-page .page-symbol { width: 56px; height: 56px; }
+  .playlist-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .playlist-card { padding: 8px; }
   .hero { min-height: 156px; }
   .track-row { grid-template-columns: 25px minmax(115px, 1fr) 39px 100px; padding-right: 8px; }
   .track-album { display: none; }
@@ -416,6 +431,9 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   :root { --page-padding: 10px; }
   /* Tighten spacing so the input, clear, submit, and account controls all remain usable. */
   .search-form { gap: 6px; padding-inline: 10px; }
+  .discover-page .subpage-intro { gap: 10px; }
+  .playlist-grid { gap: 10px; }
+  .playlist-card strong { font-size: 13px; }
   .track-row { grid-template-columns: 20px minmax(93px, 1fr) 34px 96px; }
   .track-actions .icon-button { width: 28px; height: 28px; }
   .now-playing .cover-art { display: none; }
