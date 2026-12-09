@@ -86,6 +86,18 @@ async function readLike(req: IncomingMessage): Promise<{ id: string; liked: bool
   throw new ServiceError(400, 'INVALID_INPUT', '喜欢请求无效')
 }
 
+export async function readPlaylistSubscription(req: IncomingMessage): Promise<{ subscribed: boolean }> {
+  let value: unknown
+  try { value = JSON.parse(await readBody(req, '歌单收藏请求无效', 4096)) }
+  catch (error) {
+    if (error instanceof ServiceError) throw error
+    throw new ServiceError(400, 'INVALID_INPUT', '歌单收藏请求无效')
+  }
+  const subscription = value && typeof value === 'object' ? value as { subscribed?: unknown } : {}
+  if (typeof subscription.subscribed !== 'boolean') throw new ServiceError(400, 'INVALID_INPUT', '歌单收藏请求无效')
+  return { subscribed: subscription.subscribed }
+}
+
 export async function readPreferencesBody(req: IncomingMessage): Promise<Preferences> {
   let value: unknown
   try { value = JSON.parse(await readBody(req, '界面设置请求无效', 4096)) }
@@ -242,6 +254,11 @@ async function route(req: IncomingMessage): Promise<unknown> {
       const query = (url.searchParams.get('q') ?? '').trim().slice(0, 100)
       return query ? community.search(query) : trackList([])
     }
+  }
+  const subscription = /^\/api\/playlists\/([\w-]{1,128})\/subscription$/.exec(url.pathname)
+  if (req.method === 'POST' && subscription) {
+    const { subscribed } = await readPlaylistSubscription(req)
+    return community.setPlaylistSubscribed(subscription[1], subscribed)
   }
   const match = /^\/api\/playlists\/([\w-]{1,128})$/.exec(url.pathname)
   if (req.method === 'GET' && match) return community.playlist(match[1])

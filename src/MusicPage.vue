@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Disc3, Heart, ListMusic, Play, RotateCcw, Search } from 'lucide-vue-next'
+import { Bookmark, BookmarkCheck, Disc3, Heart, ListMusic, LoaderCircle, Play, RotateCcw, Search } from 'lucide-vue-next'
 import CoverArt from './CoverArt.vue'
 import TrackList from './TrackList.vue'
 import { ApiError, useMusic } from './store'
@@ -27,6 +27,8 @@ const failure = ref('')
 const heading = computed(() => ({ daily: '今日推荐', favorites: '我喜欢的音乐', playlist: playlist.value?.title ?? '收藏歌单', search: '歌曲搜索' })[page.value] ?? '')
 const canPlay = computed(() => result.value.songs.some(song => song.availability !== 'unavailable'))
 const count = computed(() => result.value.total ?? result.value.songs.length)
+const playlistSubscribed = computed(() => playlist.value ? store.isPlaylistSubscribed(playlist.value.id, playlist.value.subscribed) : false)
+const playlistPending = computed(() => playlist.value ? store.pendingPlaylistIds.has(playlist.value.id) : false)
 let request = 0
 
 async function load(force = false) {
@@ -63,6 +65,11 @@ function playAll() {
   const songs = result.value.songs.filter(song => song.availability !== 'unavailable')
   if (songs.length) void store.act({ type: 'play-all', ids: songs.map(song => song.id) }, songs[0])
 }
+
+function togglePlaylistSubscription() {
+  const item = playlist.value
+  if (item) void store.setPlaylistSubscribed(item.id, !playlistSubscribed.value, item)
+}
 </script>
 
 <template>
@@ -76,17 +83,26 @@ function playAll() {
         </div>
       </div>
     </template>
-    <div v-else class="page-intro subpage-intro">
+    <div v-else class="page-intro subpage-intro" :class="{ 'playlist-intro': page === 'playlist' }">
       <div v-if="page === 'favorites'" class="page-symbol glass"><Heart :size="25" /></div>
       <CoverArt v-if="page === 'playlist'" :artwork="playlist?.artwork" priority />
       <div v-if="page === 'search'" class="page-symbol glass"><Search :size="25" /></div>
-      <div>
+      <div class="playlist-intro-copy">
         <h1>{{ heading }}</h1>
         <p v-if="page === 'search' && query">“{{ query }}” 的搜索结果</p>
         <p v-else-if="page === 'playlist' && playlist?.description">{{ playlist.description }}</p>
         <p v-else-if="page === 'favorites'">你的红心收藏</p>
       </div>
+      <div v-if="page === 'playlist' && playlist" class="playlist-intro-actions">
+        <button class="secondary-button glass" type="button" :disabled="playlistPending" :aria-pressed="playlistSubscribed" @click="togglePlaylistSubscription">
+          <LoaderCircle v-if="playlistPending" :size="16" class="player-spinner" />
+          <BookmarkCheck v-else-if="playlistSubscribed" :size="16" />
+          <Bookmark v-else :size="16" />
+          {{ playlistPending ? '处理中…' : playlistSubscribed ? '取消收藏' : '收藏歌单' }}
+        </button>
+      </div>
     </div>
+    <div v-if="page === 'playlist' && store.playlistError" class="notice" role="alert">{{ store.playlistError }}</div>
 
     <section class="song-section" :class="{ 'daily-tracks': page === 'daily' }" aria-label="曲目列表">
       <div class="section-header">

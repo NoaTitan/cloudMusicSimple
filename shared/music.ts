@@ -123,6 +123,8 @@ export interface Playlist {
   description?: string
   artwork?: Artwork
   count?: number
+  /** Whether the current account has collected this playlist. */
+  subscribed?: boolean
 }
 
 export interface TrackList {

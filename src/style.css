@@ -240,6 +240,8 @@ img { display: block; max-width: 100%; }
 .subpage-intro .cover-art { background: rgba(0, 0, 0, .05); }
 .page-symbol { position: relative; color: var(--ink); }
 .subpage-intro h1 { margin-top: 0; }
+.playlist-intro-copy { min-width: 0; flex: 1; }
+.playlist-intro-actions { flex: none; margin-left: auto; }
 .hero { position: relative; display: grid; min-height: 188px; isolation: isolate; overflow: hidden; border-radius: var(--radius-panel); color: #fff; background: #141416; }
 .hero:first-child { margin-top: 16px; }
 .hero-art { position: absolute; z-index: -1; inset: 0; background: linear-gradient(90deg, rgba(20, 20, 22, .86) 0%, rgba(20, 20, 22, .55) 45%, rgba(20, 20, 22, .05) 100%), url('/images/coast.jpg') center 53% / cover, linear-gradient(135deg, #2a2a2e, #6e6e73); }
@@ -305,11 +307,15 @@ img { display: block; max-width: 100%; }
 .discover-actions small { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .playlist-section { margin-top: 26px; }
 .playlist-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 16px; }
-.playlist-card { min-width: 0; display: flex; flex-direction: column; gap: 7px; padding: 10px; border-radius: var(--radius-card); transition: background .18s ease; }
+.playlist-card { position: relative; min-width: 0; padding: 10px; border-radius: var(--radius-card); transition: background .18s ease; }
 .playlist-card:hover { background: var(--hover); }
+.playlist-card-link { min-width: 0; display: flex; flex-direction: column; gap: 7px; color: inherit; }
 .playlist-card .cover-art { width: 100%; height: auto; aspect-ratio: 1; border-radius: var(--radius-card); }
 .playlist-card strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 650; }
 .playlist-card small { color: var(--muted); font-size: 12px; }
+/* Keep the collection action above the cover without nesting it inside the navigation link. */
+.playlist-card-action { position: absolute; z-index: 1; top: 14px; right: 14px; width: 30px; height: 30px; color: #fff; background: rgba(0, 0, 0, .48); box-shadow: 0 2px 8px rgba(0, 0, 0, .18); }
+.playlist-card-action:not(:disabled):hover, .playlist-card-action[aria-pressed="true"] { color: #fff; background: var(--brand); }
 .spinner { width: 19px; height: 19px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--brand); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -418,6 +424,9 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   .discover-page .page-symbol { width: 56px; height: 56px; }
   .playlist-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .playlist-card { padding: 8px; }
+  .playlist-intro { flex-wrap: wrap; }
+  .playlist-intro-copy { flex-basis: calc(100% - 89px); }
+  .playlist-intro-actions { margin-left: 89px; }
   .hero { min-height: 156px; }
   .track-row { grid-template-columns: 25px minmax(115px, 1fr) 39px 100px; padding-right: 8px; }
   .track-album { display: none; }

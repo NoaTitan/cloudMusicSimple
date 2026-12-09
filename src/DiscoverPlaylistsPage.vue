@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { Compass, Disc3, ListMusic, RotateCcw } from 'lucide-vue-next'
+import { Bookmark, BookmarkCheck, Compass, Disc3, ListMusic, LoaderCircle, RotateCcw } from 'lucide-vue-next'
 import CoverArt from './CoverArt.vue'
 import { ApiError, useMusic } from './store'
-import type { PlaylistRecommendations } from '../shared/music'
+import type { Playlist, PlaylistRecommendations } from '../shared/music'
 
 const store = useMusic()
 const emit = defineEmits<{ requestLogin: [] }>()
@@ -47,6 +47,10 @@ async function load(force = false) {
   }
 }
 
+function togglePlaylistSubscription(item: Playlist) {
+  void store.setPlaylistSubscribed(item.id, !store.isPlaylistSubscribed(item.id, item.subscribed), item)
+}
+
 watch(() => store.authenticated, () => { void load() }, { immediate: true })
 onMounted(() => { document.getElementById('main')?.scrollTo(0, 0) })
 onBeforeUnmount(() => { request++ })
@@ -65,6 +69,7 @@ onBeforeUnmount(() => { request++ })
         <button v-if="store.authenticated" class="icon-button refresh-button glass" aria-label="刷新推荐歌单" :disabled="loading" @click="load(true)"><RotateCcw :size="17" /></button>
       </div>
     </div>
+    <div v-if="store.playlistError" class="notice" role="alert">{{ store.playlistError }}</div>
 
     <div v-if="store.needsAuthorization" class="empty-state glass">
       <Disc3 :size="25" /><strong>等待网易云授权</strong>
@@ -85,11 +90,26 @@ onBeforeUnmount(() => { request++ })
           <div class="section-title">{{ section.title }} <small>{{ section.items.length }} 个</small></div>
         </div>
         <div class="playlist-grid">
-          <RouterLink v-for="item in section.items" :key="item.id" :to="{ name: 'playlist', params: { id: item.id } }" class="playlist-card" :aria-label="item.title" :title="item.title">
-            <CoverArt :artwork="item.artwork" />
-            <strong>{{ item.title }}</strong>
-            <small v-if="item.count !== undefined">{{ item.count }} 首</small>
-          </RouterLink>
+          <div v-for="item in section.items" :key="item.id" class="playlist-card">
+            <RouterLink :to="{ name: 'playlist', params: { id: item.id } }" class="playlist-card-link" :aria-label="item.title" :title="item.title">
+              <CoverArt :artwork="item.artwork" />
+              <strong>{{ item.title }}</strong>
+              <small v-if="item.count !== undefined">{{ item.count }} 首</small>
+            </RouterLink>
+            <button
+              class="icon-button playlist-card-action"
+              type="button"
+              :disabled="store.pendingPlaylistIds.has(item.id)"
+              :aria-pressed="store.isPlaylistSubscribed(item.id, item.subscribed)"
+              :aria-label="store.isPlaylistSubscribed(item.id, item.subscribed) ? '取消收藏 ' + item.title : '收藏 ' + item.title"
+              :title="store.isPlaylistSubscribed(item.id, item.subscribed) ? '取消收藏' : '收藏歌单'"
+              @click="togglePlaylistSubscription(item)"
+            >
+              <LoaderCircle v-if="store.pendingPlaylistIds.has(item.id)" :size="17" class="player-spinner" />
+              <BookmarkCheck v-else-if="store.isPlaylistSubscribed(item.id, item.subscribed)" :size="17" />
+              <Bookmark v-else :size="17" />
+            </button>
+          </div>
         </div>
       </section>
       <div v-if="!sections.length" class="empty-state glass">

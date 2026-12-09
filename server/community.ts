@@ -91,7 +91,11 @@ export function playlistItem(value: unknown): Playlist | undefined {
   const title = string(playlist.name)
   if (!id || !title) return
   const cover = mediaUrl(playlist.coverImgUrl ?? playlist.picUrl)
-  return { id, title, count: number(playlist.trackCount), description: string(playlist.description), artwork: cover ? { url: cover } : undefined }
+  const subscribed = typeof playlist.subscribed === 'boolean' ? playlist.subscribed : undefined
+  return {
+    id, title, count: number(playlist.trackCount), description: string(playlist.description), artwork: cover ? { url: cover } : undefined,
+    ...(subscribed === undefined ? {} : { subscribed }),
+  }
 }
 
 function playlistItems(value: unknown): Playlist[] {
@@ -381,6 +385,14 @@ export class CommunityMusic {
     if (!idOf(id)) throw new ServiceError(400, 'INVALID_INPUT', '曲目编号无效')
     await this.data('song_like', likeParams(id, account.id, liked))
     return { id, liked }
+  }
+
+  async setPlaylistSubscribed(id: string, subscribed: boolean) {
+    await this.requireAccount()
+    if (!idOf(id)) throw new ServiceError(400, 'INVALID_INPUT', '歌单编号无效')
+    // String toggles keep the wrapper from injecting its stale static checkToken into the body.
+    await this.data('playlist_subscribe', { id, t: subscribed ? '1' : '0' })
+    return { id, subscribed }
   }
 
   async lyrics(id: string) {

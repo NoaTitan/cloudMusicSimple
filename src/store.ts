@@ -37,6 +37,11 @@ export const useMusic = defineStore('music', () => {
   const playbackClock = ref(Date.now())
   const position = computed(() => playbackPosition(playback.value, playbackClock.value, Boolean(pendingSong.value)))
   const playlists = ref<Playlist[]>([])
+  // Recommendation and detail responses can be older than a local subscription change.
+  const playlistSubscriptions = ref(new Map<string, boolean>())
+  const pendingPlaylistIds = ref(new Set<string>())
+  const playlistError = ref('')
+  let playlistMutation = 0
   const playerError = ref('')
   const accountError = ref('')
   const libraryError = ref('')
@@ -138,6 +143,9 @@ export const useMusic = defineStore('music', () => {
     clearLikes()
     session.value = { status: 'expired' }
     playlists.value = []
+    playlistSubscriptions.value.clear()
+    pendingPlaylistIds.value.clear()
+    playlistError.value = ''
     libraryError.value = ''
     playback.value = emptyPlayback()
   }
@@ -167,14 +175,66 @@ export const useMusic = defineStore('music', () => {
   async function loadPlaylists() {
     if (!authenticated.value) return
     const version = revision
+    const mutation = playlistMutation
     libraryError.value = ''
     try {
       const items = await api<Playlist[]>('playlists')
-      if (version === revision) playlists.value = items
+      // A subscription change during this read is newer than the server response.
+      if (version === revision && mutation === playlistMutation) {
+        playlists.value = items
+        playlistSubscriptions.value.clear()
+      }
     } catch (error) {
       if (version !== revision) return
       if (error instanceof ApiError && error.code === 'AUTH') expire()
       else libraryError.value = error instanceof Error ? error.message : '未能加载收藏歌单'
+    }
+  }
+
+  function isPlaylistSubscribed(id: string, reported?: boolean) {
+    const override = playlistSubscriptions.value.get(id)
+    if (override !== undefined) return override
+    if (reported !== undefined) return reported
+    return playlists.value.some(playlist => playlist.id === id)
+  }
+
+  async function setPlaylistSubscribed(id: string, next: boolean, playlist?: Playlist) {
+    if (!authenticated.value || pendingPlaylistIds.value.has(id)) return false
+    pendingPlaylistIds.value.add(id)
+    playlistMutation++
+    const version = revision
+    const previousOverride = playlistSubscriptions.value.get(id)
+    const previousIndex = playlists.value.findIndex(item => item.id === id)
+    const previousPlaylist = playlists.value[previousIndex]
+    playlistSubscriptions.value.set(id, next)
+    playlistError.value = ''
+    if (next) {
+      if (playlist && previousIndex < 0) playlists.value.unshift({ ...playlist, subscribed: true })
+    } else if (previousIndex >= 0) {
+      playlists.value.splice(previousIndex, 1)
+    }
+    try {
+      await api<{ id: string; subscribed: boolean }>(`playlists/${encodeURIComponent(id)}/subscription`, { subscribed: next })
+      if (version !== revision) return false
+      // The next detail visit should read the authoritative server state.
+      pages.delete(`playlists/${id}`)
+      return true
+    } catch (error) {
+      if (version !== revision) return false
+      if (previousOverride === undefined) playlistSubscriptions.value.delete(id)
+      else playlistSubscriptions.value.set(id, previousOverride)
+      if (previousIndex >= 0) {
+        if (!playlists.value.some(item => item.id === id) && previousPlaylist) {
+          playlists.value.splice(Math.min(previousIndex, playlists.value.length), 0, previousPlaylist)
+        }
+      } else {
+        playlists.value = playlists.value.filter(item => item.id !== id)
+      }
+      if (error instanceof ApiError && error.code === 'AUTH') expire()
+      else playlistError.value = error instanceof Error ? error.message : '歌单收藏操作失败'
+      return false
+    } finally {
+      pendingPlaylistIds.value.delete(id)
     }
   }
 
@@ -440,6 +500,7 @@ export const useMusic = defineStore('music', () => {
 
   return {
     preferences, session, playback, pendingSong, position, tickPlayback, currentSongId, playingSongId, playlists, playerError, accountError, libraryError,
+    playlistSubscriptions, pendingPlaylistIds, playlistError, isPlaylistSubscribed, setPlaylistSubscribed,
     liked, likeError, likesRevision, playerBusy, accountBusy, authenticated, needsAuthorization, expire, setPreference, loadPreferences,
     readPage, loadPage, readDiscoverPlaylists, loadDiscoverPlaylists, loadLyrics, loadPlaylists, loadLikes, setLiked, refreshSession, connect, disconnect, readPlayback, syncDesktopPlayback, disconnectDesktopPlayback, act, seekTo,
     background, backgroundBusy, backgroundError, loadBackground, uploadBackground, clearBackground,

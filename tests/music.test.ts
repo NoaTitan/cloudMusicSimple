@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import type { IncomingMessage } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { test, type TestContext } from 'node:test'
 import { emptyPlayback, playbackPosition, prefersReducedMotion, type PlayMode, type Song } from '../shared/music.ts'
 import { CommunityMusic, communitySong, communitySource, likeParams, playlistItem, sessionCookie } from '../server/community.ts'
-import { readAction, readPreferencesBody } from '../server/index.ts'
+import { playerHost, playerOrigin, playerPort, readAction, readPlaylistSubscription, readPreferencesBody, serveApi } from '../server/index.ts'
 import type { MpvEvent } from '../server/mpv.ts'
 import { NetworkPlayer } from '../server/network-player.ts'
 import { playableTracks, PlayOrder, ServiceError } from '../server/player.ts'
@@ -188,6 +188,68 @@ test('playlist normalization accepts recommendation covers and rejects malformed
   assert.equal(playlistItem({ id: 'bad', name: '无效' }), undefined)
   assert.equal(playlistItem({ id: 3 }), undefined)
   assert.equal(playlistItem({ id: 3, name: '无封面', picUrl: 'https://example.com/cover.jpg' })?.artwork, undefined)
+  assert.equal(playlistItem({ id: 4, name: '已收藏', subscribed: true })?.subscribed, true)
+  assert.equal(playlistItem({ id: 5, name: '未收藏', subscribed: false })?.subscribed, false)
+  assert.equal(playlistItem({ id: 6, name: '未知状态' })?.subscribed, undefined)
+})
+
+test('playlist subscription requests use string toggles to avoid stale body tokens', async t => {
+  const calls: Array<[string, Record<string, unknown>]> = []
+  const community = communityFixture(t, (name, options) => {
+    calls.push([name, options])
+    return { code: 200 }
+  })
+  assert.deepEqual(await community.setPlaylistSubscribed('123', true), { id: '123', subscribed: true })
+  assert.deepEqual(await community.setPlaylistSubscribed('123', false), { id: '123', subscribed: false })
+  assert.deepEqual(calls, [
+    ['playlist_subscribe', { id: '123', t: '1' }],
+    ['playlist_subscribe', { id: '123', t: '0' }],
+  ])
+  await assert.rejects(() => community.setPlaylistSubscribed('bad', true), error => error instanceof ServiceError && error.code === 'INVALID_INPUT')
+})
+
+test('playlist subscription bodies accept booleans and reject malformed values', async () => {
+  const request = (value: unknown) => ({
+    async *[Symbol.asyncIterator]() { yield JSON.stringify(value) },
+  }) as unknown as IncomingMessage
+  const invalid = (error: unknown) => error instanceof ServiceError && error.code === 'INVALID_INPUT'
+  assert.deepEqual(await readPlaylistSubscription(request({ subscribed: true })), { subscribed: true })
+  assert.deepEqual(await readPlaylistSubscription(request({ subscribed: false })), { subscribed: false })
+  await assert.rejects(readPlaylistSubscription(request({ subscribed: 'true' })), invalid)
+  await assert.rejects(readPlaylistSubscription(request(null)), invalid)
+})
+
+test('playlist subscription route forwards validated state to the community adapter', async t => {
+  const calls: Array<[string, boolean]> = []
+  t.mock.method(CommunityMusic.prototype, 'setPlaylistSubscribed', async (id: string, subscribed: boolean) => {
+    calls.push([id, subscribed])
+    return { id, subscribed }
+  })
+  const request = (value: unknown) => ({
+    method: 'POST',
+    url: '/api/playlists/123/subscription',
+    headers: { host: `${playerHost}:${playerPort}`, origin: playerOrigin, 'content-type': 'application/json' },
+    async *[Symbol.asyncIterator]() { yield JSON.stringify(value) },
+  }) as unknown as IncomingMessage
+  const response = () => {
+    const state = { status: 0, body: Buffer.alloc(0) }
+    const stream = {
+      writeHead(status: number) { state.status = status; return stream },
+      end(chunk?: unknown) { state.body = chunk ? Buffer.from(chunk as Uint8Array) : Buffer.alloc(0); return stream },
+    } as unknown as ServerResponse
+    return { stream, state }
+  }
+
+  const accepted = response()
+  await serveApi(request({ subscribed: true }), accepted.stream)
+  assert.equal(accepted.state.status, 200)
+  assert.deepEqual(JSON.parse(accepted.state.body.toString()), { id: '123', subscribed: true })
+  assert.deepEqual(calls, [['123', true]])
+
+  const rejected = response()
+  await serveApi(request({ subscribed: 'true' }), rejected.stream)
+  assert.equal(rejected.state.status, 400)
+  assert.deepEqual(calls, [['123', true]])
 })
 
 test('discover playlists aggregate first-screen recommendations in source order', async t => {
