@@ -64,7 +64,13 @@ async function toggleQueue(event: MouseEvent) {
 }
 
 function closeQueueOnEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || !queueOpen.value) return
+  if (event.key !== 'Escape') return
+  // Let the IME consume Escape while composing without triggering overlay navigation.
+  if (event.isComposing || event.keyCode === 229) {
+    event.stopPropagation()
+    return
+  }
+  if (!queueOpen.value) return
   // Capture Escape before the playback page handles it, even if focus has left the queue.
   event.preventDefault()
   event.stopPropagation()

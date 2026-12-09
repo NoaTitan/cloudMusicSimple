@@ -156,7 +156,8 @@ img { display: block; max-width: 100%; }
 .brand-toggle:hover .brand-action-collapse, .brand-toggle:focus-visible .brand-action-collapse { opacity: 1; }
 .brand-text { flex: 0 0 auto; overflow: hidden; white-space: nowrap; pointer-events: none; user-select: none; }
 .sidebar nav { margin-top: 36px; flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; transition: margin-top .2s ease; }
-.nav-label { display: flex; align-items: center; gap: 7px; padding: 0 11px; margin-bottom: 10px; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 13px; font-weight: 620; transition: padding .2s ease; }
+/* Align section headings with the navigation rows' outer content edge. */
+.nav-label { display: flex; align-items: center; gap: 7px; padding: 0; margin-bottom: 10px; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 13px; font-weight: 620; transition: padding .2s ease; }
 .nav-link { display: flex; align-items: center; gap: 11px; min-width: 0; min-height: 42px; padding: 7px 11px; border: 1px solid transparent; border-radius: var(--radius-control); color: var(--ink); font-size: 14px; font-weight: 560; background: transparent; transition: background .18s, color .18s, padding .2s ease; }
 .nav-link > svg { flex: none; }
 .nav-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -194,13 +195,13 @@ img { display: block; max-width: 100%; }
 #main { min-height: 0; flex: 1; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; border-radius: var(--radius-panel); }
 #main::-webkit-scrollbar { display: none; }
 #main:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
-.search-form { position: relative; display: flex; align-items: center; gap: 10px; max-width: 442px; width: 100%; height: 44px; padding: 0 12px 0 14px; border-radius: var(--radius-control); color: var(--muted); }
-.search-form > svg { flex: none; }
+/* Let the search field yield to the fixed account control instead of overflowing narrow viewports. */
+.search-form { position: relative; display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 442px; width: 100%; height: 44px; padding: 0 12px 0 14px; border-radius: var(--radius-control); color: var(--muted); }
 .search-form:focus-within { box-shadow: 0 0 0 3px rgba(194, 12, 12, .18); }
 .search-form input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 14px; }
 .search-form input::placeholder { color: var(--muted); }
 .search-form input:focus-visible { outline: 0; }
-.search-submit { height: 24px; padding: 0 6px; border-radius: var(--radius-icon); background: var(--hover); border: 1px solid transparent; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.search-submit { display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border-radius: var(--radius-icon); background: var(--hover); border: 1px solid transparent; color: var(--muted); }
 .search-submit:hover { background: rgba(0, 0, 0, .09); }
 .account-button { position: relative; display: inline-flex; flex: none; align-items: center; gap: 9px; min-height: 44px; border-radius: var(--radius-control); padding: 3px 10px 3px 4px; color: var(--ink); font-size: 13px; white-space: nowrap; }
 .account-button > span:nth-child(2) { max-width: 122px; overflow: hidden; text-overflow: ellipsis; }
@@ -413,6 +414,8 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
 }
 @media (max-width: 360px) {
   :root { --page-padding: 10px; }
+  /* Tighten spacing so the input, clear, submit, and account controls all remain usable. */
+  .search-form { gap: 6px; padding-inline: 10px; }
   .track-row { grid-template-columns: 20px minmax(93px, 1fr) 34px 96px; }
   .track-actions .icon-button { width: 28px; height: 28px; }
   .now-playing .cover-art { display: none; }

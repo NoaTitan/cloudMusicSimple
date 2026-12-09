@@ -267,11 +267,10 @@ onBeforeUnmount(() => {
       <header v-if="!immersive" class="topbar">
         <button class="icon-button mobile-menu" :aria-expanded="navOpen" aria-label="打开音乐导航" @click="navOpen = !navOpen"><Menu :size="22" /></button>
         <form class="search-form glass" role="search" @submit.prevent="submitSearch" @keydown="trackSearchKey" @pointerdown="imeKey = false">
-          <Search :size="18" />
           <input ref="searchInput" v-model="search" aria-label="搜索歌曲" placeholder="搜索歌曲、歌手或专辑" maxlength="100"
             @compositionstart="searchComposing = true" @compositionend="searchComposing = false" />
           <button v-if="search" class="icon-button search-clear" type="button" aria-label="清空搜索" @click="clearSearch"><X :size="14" /></button>
-          <button class="search-submit" type="submit" aria-label="提交搜索"><span>搜索</span></button>
+          <button class="search-submit" type="submit" aria-label="提交搜索" title="搜索"><Search :size="18" /></button>
         </form>
         <button ref="accountButton" class="account-button glass" :aria-expanded="accountOpen" aria-label="账号与设置" @click="accountOpen = !accountOpen">
           <span class="avatar"><img v-if="store.session.profile?.avatar" :src="store.session.profile.avatar" alt="" /><CircleUserRound v-else :size="18" /></span>

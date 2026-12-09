@@ -121,7 +121,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* Use the spare end of the existing queue header without changing the virtual list's height. */
-.return-track { position: absolute; inset-inline-end: 13px; top: 10px; padding: 3px 8px; border: 0; border-radius: var(--radius-icon); background: var(--brand-soft); color: var(--brand-ink, var(--brand)); font-size: 13px; }
+/* Match the title line inside the queue panel's header padding without changing the list height. */
+.return-track { position: absolute; inset-inline-end: 13px; top: 13px; display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border: 0; border-radius: var(--radius-icon); background: var(--brand-soft); color: var(--brand-ink, var(--brand)); font-size: 13px; }
 .return-track:hover { background: var(--hover); }
 </style>

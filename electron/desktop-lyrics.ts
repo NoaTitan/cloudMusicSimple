@@ -19,6 +19,7 @@ let interactive = false
 let hovered = false
 let registered = false
 let boundsTimer: NodeJS.Timeout | undefined
+let pendingPersist: Promise<void> = Promise.resolve()
 let interactionTimer: NodeJS.Timeout | undefined
 let contentBounds: Electron.Rectangle | undefined
 const unlockSize = 28
@@ -39,7 +40,8 @@ function broadcastState() {
 
 function persist() {
   const snapshot = { ...settings, bounds: settings.bounds ? { ...settings.bounds } : undefined }
-  void saveDesktopLyricsSettings(snapshot).catch(() => undefined)
+  pendingPersist = saveDesktopLyricsSettings(snapshot).catch(() => undefined)
+  return pendingPersist
 }
 
 function isMainEvent(event: IpcEvent) {
@@ -84,14 +86,27 @@ function scheduleBoundsSave() {
   if (boundsTimer) clearTimeout(boundsTimer)
   boundsTimer = setTimeout(() => {
     boundsTimer = undefined
-    if (!lyricsWindow || lyricsWindow.isDestroyed()) return
-    settings.bounds = lyricsWindow.getBounds()
-    persist()
+    void persist()
   }, 300)
 }
 
 function cacheContentBounds(target: BrowserWindow) {
   if (!target.isDestroyed()) contentBounds = target.getContentBounds()
+}
+
+function rememberBounds(target: BrowserWindow) {
+  if (target.isDestroyed()) return
+  // Keep the latest coordinates in memory even when the debounced disk write has not run.
+  settings.bounds = target.getBounds()
+  cacheContentBounds(target)
+}
+
+function flushBoundsSave() {
+  const shouldPersist = Boolean(boundsTimer) || Boolean(lyricsWindow && !lyricsWindow.isDestroyed())
+  if (boundsTimer) clearTimeout(boundsTimer)
+  boundsTimer = undefined
+  if (lyricsWindow && !lyricsWindow.isDestroyed()) rememberBounds(lyricsWindow)
+  return shouldPersist ? persist() : pendingPersist
 }
 
 function cursorIsOverWindow(cursor: Electron.Point, bounds: Electron.Rectangle) {
@@ -205,8 +220,8 @@ function createWindow() {
     broadcastState()
     persist()
   })
-  created.on('move', () => { cacheContentBounds(created); scheduleBoundsSave() })
-  created.on('resize', () => { cacheContentBounds(created); scheduleBoundsSave() })
+  created.on('move', () => { rememberBounds(created); scheduleBoundsSave() })
+  created.on('resize', () => { rememberBounds(created); scheduleBoundsSave() })
   void created.loadURL(rendererUrl('/desktop-lyrics.html'))
 }
 
@@ -221,17 +236,18 @@ function openWindow() {
   persist()
 }
 
-function closeWindow() {
+async function closeWindow() {
   const target = lyricsWindow
   stopHoverTracking()
+  settings.enabled = false
+  const save = flushBoundsSave()
   lyricsWindow = undefined
   contentBounds = undefined
   interactive = false
   hovered = false
-  settings.enabled = false
   target?.destroy()
   broadcastState()
-  persist()
+  await save
 }
 
 function setLocked(locked: boolean) {
@@ -253,7 +269,7 @@ function resizeWindow(width: number, height: number) {
   const x = Math.round(Math.min(Math.max(resized.x, area.x), area.x + area.width - resized.width))
   const y = Math.round(Math.min(Math.max(resized.y, area.y), area.y + area.height - resized.height))
   if (x !== resized.x || y !== resized.y) target.setPosition(x, y)
-  cacheContentBounds(target)
+  rememberBounds(target)
   scheduleBoundsSave()
 }
 
@@ -268,11 +284,11 @@ export function initDesktopLyrics(options: { getMainWindow: () => BrowserWindow 
     openWindow()
     return state()
   })
-  ipcMain.handle('desktop-lyrics:close', event => {
+  ipcMain.handle('desktop-lyrics:close', async event => {
     if (!isMainEvent(event) && !isLyricsEvent(event)) throw new Error('Unauthorized desktop lyrics request')
     // The renderer hides Close while locked; enforce the same rule at the IPC boundary.
     if (isLyricsEvent(event) && settings.locked) return state()
-    closeWindow()
+    await closeWindow()
     return state()
   })
   ipcMain.handle('desktop-lyrics:lock', event => {
@@ -319,14 +335,14 @@ export async function restoreDesktopLyrics() {
   }
 }
 
-export function closeDesktopLyrics() {
-  if (boundsTimer) clearTimeout(boundsTimer)
-  boundsTimer = undefined
+export async function closeDesktopLyrics() {
   stopHoverTracking()
   const target = lyricsWindow
+  const save = flushBoundsSave()
   lyricsWindow = undefined
   contentBounds = undefined
   interactive = false
   hovered = false
   target?.destroy()
+  await save
 }

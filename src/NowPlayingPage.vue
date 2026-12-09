@@ -75,7 +75,8 @@ function goBack() {
 }
 
 function onKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') goBack()
+  // A held Escape key repeats after the first press closed an overlay; do not skip past it.
+  if (event.key === 'Escape' && !event.repeat) goBack()
 }
 
 watch(() => displayedSong.value?.id, () => {

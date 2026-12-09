@@ -32,6 +32,8 @@ let server: Server | undefined
 let window: InstanceType<typeof BrowserWindow> | undefined
 let tray: InstanceType<typeof Tray> | undefined
 let quitting = false
+let shuttingDown = false
+let shutdownComplete = false
 
 /** Serve the built interface from the same origin as the API, so every origin check still holds. */
 async function serveFile(req: IncomingMessage, res: ServerResponse) {
@@ -183,8 +185,10 @@ function createWindow() {
   created.on('closed', () => { if (window === created) window = undefined })
 }
 
-function shutdown() {
-  closeDesktopLyrics()
+async function shutdown() {
+  if (shuttingDown) return
+  shuttingDown = true
+  await closeDesktopLyrics()
   closeAudio()
   server?.close()
   server = undefined
@@ -210,9 +214,17 @@ if (!app.requestSingleInstanceLock()) {
     app.quit()
   })
   app.on('window-all-closed', () => undefined)
-  app.on('before-quit', () => {
+  app.on('before-quit', event => {
+    if (shutdownComplete) return
+    // Wait for the final desktop lyrics bounds write before Electron tears down native windows.
+    event.preventDefault()
+    if (shuttingDown) return
     quitting = true
-    shutdown()
+    void shutdown()
+      .catch(error => console.error('退出失败', error))
+      .finally(() => {
+        shutdownComplete = true
+        app.quit()
+      })
   })
-  app.on('will-quit', shutdown)
 }
