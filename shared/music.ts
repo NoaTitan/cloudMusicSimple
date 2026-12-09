@@ -2,8 +2,7 @@ export type PlayMode = 'loop' | 'shuffle' | 'repeat-one'
 export type Availability = 'available' | 'preview' | 'unavailable' | 'unknown'
 
 export interface Preferences {
-  reducedMotion: boolean
-  opaque: boolean
+  performanceMode: boolean
   backgroundVeil: number
   sidebarCollapsed: boolean
   /** Whether the playback page shows translated lyric lines. */
@@ -69,8 +68,7 @@ export function clampDesktopLyricsSize(width: number, height: number, maxWidth: 
 }
 
 export const defaultPreferences: Preferences = {
-  reducedMotion: false,
-  opaque: false,
+  performanceMode: false,
   backgroundVeil: 35,
   sidebarCollapsed: false,
   showTranslation: false,
@@ -78,17 +76,31 @@ export const defaultPreferences: Preferences = {
 
 export function parsePreferences(value: unknown): Preferences | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const stored = value as Partial<Record<keyof Preferences, unknown>>
+  const stored = value as {
+    performanceMode?: unknown
+    opaque?: unknown
+    reducedMotion?: unknown
+    backgroundVeil?: unknown
+    sidebarCollapsed?: unknown
+    showTranslation?: unknown
+  }
   const backgroundVeil = typeof stored.backgroundVeil === 'number' && Number.isFinite(stored.backgroundVeil)
     ? Math.min(80, Math.max(0, Math.round(stored.backgroundVeil)))
     : defaultPreferences.backgroundVeil
+  // Older releases stored transparency and motion separately; either opt-in now means performance mode.
+  const performanceMode = typeof stored.performanceMode === 'boolean'
+    ? stored.performanceMode
+    : stored.opaque === true || stored.reducedMotion === true
   return {
-    reducedMotion: stored.reducedMotion === true,
-    opaque: stored.opaque === true,
+    performanceMode,
     backgroundVeil,
     sidebarCollapsed: stored.sidebarCollapsed === true,
     showTranslation: stored.showTranslation === true,
   }
+}
+
+export function prefersReducedMotion(preferences: Preferences, systemReducedMotion = false) {
+  return preferences.performanceMode || systemReducedMotion
 }
 
 export interface Artwork {
@@ -167,6 +179,14 @@ export interface PlaybackSnapshot extends Playback {
 
 /** A poll omits the queue when the client already holds this version. */
 export type PlaybackPoll = Omit<PlaybackSnapshot, 'queue'> & { queue?: Song[] }
+
+/** Reuse stable queue and song objects when a poll only advances playback metadata. */
+export function mergePlaybackSnapshot(current: Playback & { queueVersion?: string }, next: PlaybackPoll): PlaybackSnapshot {
+  const sameQueue = next.queueVersion === current.queueVersion
+  const queue = sameQueue ? current.queue : next.queue ?? []
+  const song = next.song && current.song?.id === next.song.id ? current.song : next.song
+  return { ...next, queue, song }
+}
 
 export type PlayerAction =
   | { type: 'play' | 'play-all'; ids: string[]; start?: string }

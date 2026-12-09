@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { maxBackgroundBytes } from '../shared/music.ts'
@@ -9,6 +10,7 @@ export type BackgroundType = 'png' | 'jpeg' | 'webp' | 'gif'
 export interface BackgroundImage {
   type: BackgroundType
   data: Buffer
+  etag: string
 }
 
 const contentTypes: Record<BackgroundType, string> = {
@@ -42,6 +44,14 @@ export function detectImageType(data: Uint8Array): BackgroundType | null {
 export function createBackgroundFile(directory: string) {
   const path = (type: BackgroundType) => join(directory, fileNames[type])
   const types = Object.keys(fileNames) as BackgroundType[]
+  let cached: BackgroundImage | null | undefined
+  let pending: Promise<BackgroundImage | null> | undefined
+  let generation = 0
+
+  const image = (type: BackgroundType, data: Uint8Array): BackgroundImage => {
+    const buffer = Buffer.from(data)
+    return { type, data: buffer, etag: `"${createHash('sha256').update(buffer).digest('hex')}"` }
+  }
 
   return {
     async save(data: Uint8Array): Promise<BackgroundImage> {
@@ -53,16 +63,34 @@ export function createBackgroundFile(directory: string) {
         if (other !== type) await rm(path(other), { force: true }).catch(() => undefined)
       }
       await writeFile(path(type), data, { mode: 0o600 })
-      return { type, data: Buffer.from(data) }
+      const saved = image(type, data)
+      // A save supersedes any disk read that was already in flight.
+      generation++
+      cached = saved
+      return saved
     },
     async load(): Promise<BackgroundImage | null> {
-      for (const type of types) {
-        try { return { type, data: await readFile(path(type)) } }
-        catch { /* Try the next extension. */ }
-      }
-      return null
+      if (cached !== undefined) return cached
+      if (pending) return pending
+      const version = generation
+      const request = (async () => {
+        for (const type of types) {
+          try {
+            const loaded = image(type, await readFile(path(type)))
+            if (version === generation) cached = loaded
+            return version === generation ? loaded : cached ?? null
+          } catch { /* Try the next extension. */ }
+        }
+        if (version === generation) cached = null
+        return version === generation ? null : cached ?? null
+      })()
+      pending = request
+      try { return await request }
+      finally { if (pending === request) pending = undefined }
     },
     async clear(): Promise<void> {
+      generation++
+      cached = null
       for (const type of types) await rm(path(type), { force: true }).catch(() => undefined)
     },
   }

@@ -126,6 +126,7 @@ export class CommunityMusic {
   private saving: Promise<unknown> = Promise.resolve()
   private catalog = new Map<string, Song>()
   private player = new NetworkPlayer(id => this.resolveSound(id))
+  private readonly catalogLimit = 8000
 
   private async call(name: string, options: Json = {}, cookie = this.cookie) {
     const endpoint = getModule(name)
@@ -276,9 +277,60 @@ export class CommunityMusic {
       .filter((value): value is Song => Boolean(value))
   }
 
+  private touchCatalog(id: string) {
+    const song = this.catalog.get(id)
+    if (song) {
+      this.catalog.delete(id)
+      this.catalog.set(id, song)
+    }
+    return song
+  }
+
+  private pruneCatalog(protectedIds: Iterable<string> = []) {
+    if (this.catalog.size <= this.catalogLimit) return
+    const keep = new Set([...this.player.queueIds(), ...protectedIds])
+    for (const id of this.catalog.keys()) {
+      if (this.catalog.size <= this.catalogLimit) break
+      if (keep.has(id)) continue
+      this.catalog.delete(id)
+    }
+  }
+
+  private rememberSongs(songs: Song[], protectedIds: Iterable<string> = []) {
+    for (const song of songs) {
+      this.catalog.delete(song.id)
+      this.catalog.set(song.id, song)
+    }
+    this.pruneCatalog(protectedIds)
+  }
+
   private tracks(songs: Song[], total = songs.length): TrackList {
-    for (const song of songs) this.catalog.set(song.id, song)
+    this.rememberSongs(songs)
     return { songs, total, incomplete: songs.length < total }
+  }
+
+  /** Fetch only missing metadata, with bounded concurrency and stable input order. */
+  private async fetchSongs(ids: string[]) {
+    const found = new Map<string, Song>()
+    const batches: string[][] = []
+    for (let offset = 0; offset < ids.length; offset += 200) batches.push(ids.slice(offset, offset + 200))
+    let cursor = 0
+    await Promise.all(Array.from({ length: Math.min(3, batches.length) }, async () => {
+      while (cursor < batches.length) {
+        const batch = batches[cursor++]
+        const result = await this.data('song_detail', { ids: batch.join(',') })
+        for (const song of this.normalize(list(result.songs), list(result.privileges))) found.set(song.id, song)
+      }
+    }))
+    return found
+  }
+
+  private async ensureTracks(ids: string[]) {
+    const unique = [...new Set(ids)]
+    const missing = unique.filter(id => !this.catalog.has(id))
+    if (!missing.length) return
+    const found = await this.fetchSongs(missing)
+    this.rememberSongs([...found.values()], unique)
   }
 
   async daily() {
@@ -392,17 +444,14 @@ export class CommunityMusic {
   }
 
   private async details(ids: string[], total = ids.length): Promise<TrackList> {
-    const found = new Map<string, Song>()
-    for (let offset = 0; offset < ids.length; offset += 200) {
-      const result = await this.data('song_detail', { ids: ids.slice(offset, offset + 200).join(',') })
-      for (const song of this.normalize(list(result.songs), list(result.privileges))) found.set(song.id, song)
-    }
+    const found = await this.fetchSongs(ids)
     return this.tracks(ids.map(id => found.get(id)).filter((song): song is Song => Boolean(song)), total)
   }
 
   private async resolveSound(id: string) {
     await this.requireAccount()
-    const song = this.catalog.get(id)
+    if (!this.catalog.has(id)) await this.ensureTracks([id])
+    const song = this.touchCatalog(id)
     if (!song || song.availability === 'unavailable') throw new ServiceError(422, 'NO_AUDIO', '这首曲目暂无可播放的网易云音源')
     const reply = await this.data('song_url', { id, br: 128000 })
     const entry = list(reply.data).find(item => idOf(record(item).id) === id)
@@ -412,6 +461,12 @@ export class CommunityMusic {
   }
 
   playback(queueVersion: string | null) { return this.player.poll(queueVersion) }
-  act(action: PlayerAction, snapshot: boolean) { return this.player.act(action, this.catalog, snapshot) }
+  async act(action: PlayerAction, snapshot: boolean) {
+    if (action.type === 'play' || action.type === 'play-all' || action.type === 'enqueue') await this.ensureTracks(action.ids)
+    const result = await this.player.act(action, this.catalog, snapshot)
+    // The new queue replaces the old one, so previously protected IDs can now be evicted.
+    this.pruneCatalog()
+    return result
+  }
   close() { this.player.reset() }
 }

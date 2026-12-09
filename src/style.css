@@ -155,7 +155,8 @@ img { display: block; max-width: 100%; }
 .brand-toggle:hover .brand-logo, .brand-toggle:focus-visible .brand-logo { opacity: 0; }
 .brand-toggle:hover .brand-action-collapse, .brand-toggle:focus-visible .brand-action-collapse { opacity: 1; }
 .brand-text { flex: 0 0 auto; overflow: hidden; white-space: nowrap; pointer-events: none; user-select: none; }
-.sidebar nav { margin-top: 36px; flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; transition: margin-top .2s ease; }
+.sidebar nav { margin-top: 36px; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; transition: margin-top .2s ease; }
+.sidebar-playlists { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
 /* Align section headings with the navigation rows' outer content edge. */
 .nav-label { display: flex; align-items: center; gap: 7px; padding: 0; margin-bottom: 10px; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 13px; font-weight: 620; transition: padding .2s ease; }
 .nav-link { display: flex; align-items: center; gap: 11px; min-width: 0; min-height: 42px; padding: 7px 11px; border: 1px solid transparent; border-radius: var(--radius-control); color: var(--ink); font-size: 14px; font-weight: 560; background: transparent; transition: background .18s, color .18s, padding .2s ease; }
@@ -388,8 +389,10 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
 .queue-panel li.current .queue-item { background: var(--brand-soft); }
 .queue-status { margin-left: auto; white-space: nowrap; color: var(--brand-ink, var(--brand)); }
 
-.opaque-ui .glass { background: #ffffff; backdrop-filter: none; }
-.reduced-motion *, .reduced-motion *::before, .reduced-motion *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+.performance-mode .glass { background: #ffffff; backdrop-filter: none; }
+.performance-mode.now-playing-route::before { filter: none; opacity: .35; }
+.performance-mode *, .performance-mode *::before, .performance-mode *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+.performance-setting small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.4; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 @media (prefers-reduced-transparency: reduce) { .glass { background: #ffffff; backdrop-filter: none; } }
 

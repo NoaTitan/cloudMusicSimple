@@ -56,3 +56,35 @@ test('refresh failures preserve the last success and a first-time failure remain
   assert.equal(cache.read('search?q=retry'), undefined)
   assert.deepEqual(await cache.load('search?q=retry', async () => ['song']), ['song'])
 })
+
+test('entry and payload limits evict the least recently used pages', async () => {
+  const entries = new PageCache<string>({ maxEntries: 2 })
+  await entries.load('a', async () => 'a')
+  await entries.load('b', async () => 'b')
+  assert.equal(entries.read('a')?.data, 'a')
+  await entries.load('c', async () => 'c')
+  assert.equal(entries.read('b'), undefined)
+  assert.equal(entries.read('a')?.data, 'a')
+  assert.equal(entries.read('c')?.data, 'c')
+
+  const weighted = new PageCache<string[]>({ maxWeight: 4, weightOf: page => page.length })
+  await weighted.load('large', async () => ['one', 'two'])
+  await weighted.load('small', async () => ['three'])
+  assert.equal(weighted.read('large')?.data.length, 2)
+  await weighted.load('next', async () => ['four', 'five'])
+  assert.equal(weighted.read('small'), undefined)
+  assert.equal(weighted.read('large')?.data.length, 2)
+  assert.equal(weighted.read('next')?.data.length, 2)
+})
+
+test('expired pages are released while the requested stale page remains a refresh fallback', async context => {
+  let time = 1000
+  context.mock.method(Date, 'now', () => time)
+  const cache = new PageCache<string>()
+  await cache.load('old', async () => 'old')
+  time += pageCacheTtlMs + 1
+  await cache.load('current', async () => 'current')
+  time += pageCacheTtlMs + 1
+  assert.deepEqual(cache.read('current'), { data: 'current', fresh: false })
+  assert.equal(cache.read('old'), undefined)
+})

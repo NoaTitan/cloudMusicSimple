@@ -3,8 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { useRoute, useRouter } from 'vue-router'
 import { CalendarDays, ChevronDown, CircleUserRound, Compass, Heart, LibraryBig, LogIn, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Settings2, X } from 'lucide-vue-next'
 import appIcon from '../assets/icon.png'
-import CoverArt from './CoverArt.vue'
 import PlayerBar from './PlayerBar.vue'
+import SidebarPlaylists from './SidebarPlaylists.vue'
 import TitleBar from './TitleBar.vue'
 import type { DesktopWindowState } from './desktop-window'
 import { useMusic } from './store'
@@ -57,6 +57,7 @@ function syncVisibility() {
 // mpv advances the queue in the background. Sample immediately when the UI can show it again.
 watch([playbackVisible, () => store.authenticated], ([visible, authenticated]) => {
   window.clearInterval(playbackTicker)
+  if (store.syncDesktopPlayback(visible && authenticated)) return
   if (!visible || !authenticated) return
   void store.readPlayback()
   playbackTicker = window.setInterval(() => { void store.readPlayback() }, 2200)
@@ -75,7 +76,8 @@ watch([playbackVisible, () => store.session.status], ([visible, status]) => {
   window.clearInterval(sessionTicker)
   if (!visible || status === 'signed-out') return
   void store.refreshSession()
-  sessionTicker = window.setInterval(() => { void store.refreshSession() }, 5600)
+  // QR confirmation needs a tight loop; an established session only needs occasional reconciliation.
+  sessionTicker = window.setInterval(() => { void store.refreshSession() }, status === 'authorizing' ? 5600 : 15000)
 })
 
 function submitSearch() {
@@ -132,9 +134,9 @@ watch(() => route.fullPath, () => {
   navOpen.value = false
   accountOpen.value = false
 }, { immediate: true })
-watch([playbackVisible, () => store.session.authorization], ([visible, authorization]) => {
+watch([playbackVisible, accountOpen, () => store.session.authorization], ([visible, open, authorization]) => {
   window.clearInterval(qrTicker)
-  if (!visible || !authorization) return
+  if (!visible || !open || !authorization) return
   clock.value = Date.now()
   qrTicker = window.setInterval(() => { clock.value = Date.now() }, 1000)
 })
@@ -152,10 +154,26 @@ function scheduleTone() {
   toneFrame = requestAnimationFrame(() => { toneFrame = 0; applyTone() })
 }
 
+function syncToneObserver() {
+  if (!shell.value) return
+  if (store.preferences.performanceMode) {
+    toneObserver?.disconnect()
+    toneObserver = undefined
+    if (toneScope) clearSurfaceTones(shell.value)
+    toneScope = undefined
+    return
+  }
+  if (toneObserver) return
+  toneObserver = new MutationObserver(records => {
+    if (mutationAffectsTones(records)) scheduleTone()
+  })
+  toneObserver.observe(shell.value, { childList: true, subtree: true })
+}
+
 function applyTone() {
   const element = shell.value
   if (!element) return
-  const enabled = !immersive.value && !store.preferences.opaque && glassSupported
+  const enabled = !immersive.value && !store.preferences.performanceMode && glassSupported
   const url = enabled ? store.background : ''
   if (toneUrl !== url) {
     toneUrl = url
@@ -189,7 +207,8 @@ function updateResizedSidebar(event: TransitionEvent) {
   if (event.propertyName === 'width' && store.background) scheduleTone()
 }
 
-watch([() => store.background, () => store.preferences.backgroundVeil, () => store.preferences.opaque, () => store.preferences.sidebarCollapsed], scheduleTone)
+watch([() => store.background, () => store.preferences.backgroundVeil, () => store.preferences.performanceMode, () => store.preferences.sidebarCollapsed], scheduleTone)
+watch(() => store.preferences.performanceMode, syncToneObserver)
 watch(() => route.fullPath, scheduleTone)
 
 onMounted(() => {
@@ -200,10 +219,7 @@ onMounted(() => {
   }
   void store.loadPreferences()
   void store.loadBackground()
-  toneObserver = new MutationObserver(records => {
-    if (mutationAffectsTones(records)) scheduleTone()
-  })
-  if (shell.value) toneObserver.observe(shell.value, { childList: true, subtree: true })
+  syncToneObserver()
   window.addEventListener('resize', scheduleTone)
   scheduleTone()
   void store.refreshSession()
@@ -213,6 +229,7 @@ onMounted(() => {
   document.addEventListener('keydown', onKey)
 })
 onBeforeUnmount(() => {
+  store.disconnectDesktopPlayback()
   unsubscribeWindowState?.()
   toneObserver?.disconnect()
   toneRequest = undefined
@@ -229,7 +246,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="shell" class="app-shell" :class="{ 'opaque-ui': store.preferences.opaque, 'reduced-motion': store.preferences.reducedMotion, 'desktop-shell': usesCustomTitleBar, 'mac-shell': macWindow, 'native-full-screen': macWindowState?.fullScreen, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.opaque ? 'dark' : 'light') : undefined" :style="shellStyle">
+  <div ref="shell" class="app-shell" :class="{ 'performance-mode': store.preferences.performanceMode, 'desktop-shell': usesCustomTitleBar, 'mac-shell': macWindow, 'native-full-screen': macWindowState?.fullScreen, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.performanceMode ? 'dark' : 'light') : undefined" :style="shellStyle">
     <TitleBar v-if="usesCustomTitleBar" />
     <div v-if="navOpen && !immersive" class="nav-scrim" @click="navOpen = false"></div>
     <aside v-if="!immersive" id="app-sidebar" class="sidebar glass" :class="{ 'nav-open': navOpen }" @transitionend.self="updateResizedSidebar">
@@ -251,9 +268,7 @@ onBeforeUnmount(() => {
 
         <span class="nav-label playlist-label">歌单</span>
         <div class="sidebar-playlists">
-          <RouterLink v-for="item in store.playlists" :key="item.id" :to="{ name: 'playlist', params: { id: item.id } }" class="nav-link playlist-link" :aria-label="item.title" :title="item.title">
-            <CoverArt :artwork="item.artwork" /><span class="nav-text">{{ item.title }}</span>
-          </RouterLink>
+          <SidebarPlaylists :playlists="store.playlists" />
           <template v-if="store.libraryError">
             <span class="nav-empty" role="status">{{ store.libraryError }}</span>
             <button class="nav-link" aria-label="重试加载收藏歌单" title="重试加载" @click="store.loadPlaylists"><RefreshCw :size="19" /><span class="nav-text">重试加载</span></button>
@@ -290,8 +305,7 @@ onBeforeUnmount(() => {
           </button>
           <button v-else class="secondary-button" :disabled="store.accountBusy" @click="store.disconnect">退出登录</button>
           <p v-if="store.accountError" class="account-error" role="alert">{{ store.accountError }}</p>
-          <label class="setting"><span>降低透明度</span><input type="checkbox" :checked="store.preferences.opaque" @change="store.setPreference('opaque', ($event.target as HTMLInputElement).checked)" /></label>
-          <label class="setting"><span>减少动效</span><input type="checkbox" :checked="store.preferences.reducedMotion" @change="store.setPreference('reducedMotion', ($event.target as HTMLInputElement).checked)" /></label>
+          <label class="setting performance-setting"><span>性能模式<small>关闭毛玻璃、背景模糊与动态效果</small></span><input type="checkbox" :checked="store.preferences.performanceMode" @change="store.setPreference('performanceMode', ($event.target as HTMLInputElement).checked)" /></label>
           <div class="setting background-setting">
             <span>自定义背景</span>
             <span class="background-actions">

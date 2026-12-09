@@ -5,6 +5,7 @@ import { activeLineIndex } from '../shared/lyrics'
 import DesktopLyricLine from './DesktopLyricLine.vue'
 import {
   emptyPlayback,
+  mergePlaybackSnapshot,
   playbackPosition,
   type DesktopLyricsState,
   type Lyrics,
@@ -13,6 +14,7 @@ import {
   type PlayerAction,
   type Preferences,
 } from '../shared/music'
+import { PageCache } from './page-cache'
 import { preferencesKey, readPreferences } from './preferences'
 import { api } from './store'
 
@@ -22,8 +24,8 @@ const lyricState = ref<'idle' | 'pending' | 'loading' | 'error' | 'ready'>('idle
 const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
 const systemReducedMotion = ref(motionQuery.matches)
 const cachedPreferences = () => readPreferences({ getItem: key => localStorage.getItem(key) })
-const appReducedMotion = ref(cachedPreferences().reducedMotion)
-const reducedMotion = computed(() => systemReducedMotion.value || appReducedMotion.value)
+const appPerformanceMode = ref(cachedPreferences().performanceMode)
+const reducedMotion = computed(() => systemReducedMotion.value || appPerformanceMode.value)
 const scrollArea = ref<HTMLElement>()
 const copy = ref<HTMLElement>()
 const overflowing = ref(false)
@@ -33,12 +35,18 @@ const showTranslation = ref(false)
 const controlBusy = ref(false)
 const toolbarVisible = ref(true)
 const pageVisible = ref(!document.hidden)
-const lyricCache = new Map<string, Lyrics>()
+// Desktop lyrics has its own long-lived window, so apply the same lyric cache bounds as the main UI.
+const lyricCache = new PageCache<Lyrics>({
+  maxEntries: 48,
+  maxWeight: 20_000,
+  weightOf: value => value.lines.length,
+})
 let pollTimer: number | undefined
 let clockTimer: number | undefined
 let toolbarHideTimer: number | undefined
 let unsubscribe: (() => void) | undefined
 let unsubscribeHover: (() => void) | undefined
+let unsubscribePlayback: (() => void) | undefined
 let lyricRequest = 0
 let loadingTimer: number | undefined
 let sizeObserver: ResizeObserver | undefined
@@ -78,7 +86,7 @@ function syncSystemMotion() {
 function syncStoredMotion(event: StorageEvent) {
   if (event.storageArea !== localStorage || (event.key !== preferencesKey && event.key !== null)) return
   preferencesRevision++
-  appReducedMotion.value = cachedPreferences().reducedMotion
+  appPerformanceMode.value = cachedPreferences().performanceMode
 }
 
 async function loadMotionPreference() {
@@ -89,7 +97,7 @@ async function loadMotionPreference() {
   } catch { /* The preferences endpoint also works with browser storage disabled. */ }
   try {
     const { preferences } = await api<{ preferences: Preferences | null }>('preferences')
-    if (preferences && revision === preferencesRevision) appReducedMotion.value = preferences.reducedMotion
+    if (preferences && revision === preferencesRevision) appPerformanceMode.value = preferences.performanceMode
   } catch { /* Continue with the cached or system preference while offline. */ }
 }
 
@@ -138,6 +146,7 @@ function previewPointerLeave() {
 
 function syncVisibility() {
   pageVisible.value = !document.hidden
+  window.desktopPlayback?.setVisible(pageVisible.value)
 }
 
 function syncClock() {
@@ -151,9 +160,15 @@ function startClock() {
   clockTimer = window.setInterval(syncClock, 250)
 }
 
+function applyPlaybackSnapshot(next: PlaybackSnapshot) {
+  if (controlBusy.value || next.sampledAt < playback.value.sampledAt) return
+  playback.value = mergePlaybackSnapshot(playback.value, next)
+  syncClock()
+}
+
 async function pollPlayback() {
-  // A slow poll must not return an older song after the next poll has already selected a new one.
-  if (controlBusy.value || polling) return
+  // Browser previews retain HTTP polling; Electron windows use the shared main-process bridge.
+  if (window.desktopPlayback || controlBusy.value || polling) return
   polling = true
   const revision = playbackRevision
   const version = playback.value.queueVersion
@@ -162,8 +177,7 @@ async function pollPlayback() {
     const next = await api<PlaybackPoll>(endpoint)
     // A control response is newer than any poll that started before it.
     if (revision !== playbackRevision) return
-    const sameQueue = next.queueVersion === playback.value.queueVersion
-    playback.value = { ...next, queue: next.queue ?? (sameQueue ? playback.value.queue : []) }
+    playback.value = mergePlaybackSnapshot(playback.value, next)
     syncClock()
   } catch { /* Keep the last valid playback state while the local service reconnects. */ }
   finally { polling = false }
@@ -172,27 +186,24 @@ async function pollPlayback() {
 async function loadLyrics(id: string | undefined) {
   const request = ++lyricRequest
   window.clearTimeout(loadingTimer)
-  const cached = id ? lyricCache.get(id) : undefined
-  lyrics.value = cached
+  const cached = id ? lyricCache.read(id) : undefined
+  lyrics.value = cached?.data
   lyricState.value = !id ? 'idle' : cached ? 'ready' : 'pending'
-  if (!id || cached) return
-  // Skip a loading flash for fast responses. Only the current track may change the message or cache.
-  loadingTimer = window.setTimeout(() => {
-    if (request === lyricRequest) lyricState.value = 'loading'
-  }, 1000)
+  if (!id || cached?.fresh) return
+  // Keep stale lyrics visible during a refresh; only first-time reads need a loading message.
+  if (!cached) {
+    loadingTimer = window.setTimeout(() => {
+      if (request === lyricRequest) lyricState.value = 'loading'
+    }, 1000)
+  }
   try {
-    const value = await api<Lyrics>(`lyrics?id=${encodeURIComponent(id)}`)
+    const value = await lyricCache.load(id, () => api<Lyrics>(`lyrics?id=${encodeURIComponent(id)}`))
     if (request !== lyricRequest) return
-    lyricCache.set(id, value)
-    if (lyricCache.size > 48) {
-      const oldest = lyricCache.keys().next().value
-      if (oldest !== undefined) lyricCache.delete(oldest)
-    }
     lyrics.value = value
     lyricState.value = 'ready'
     syncClock()
   } catch {
-    if (request === lyricRequest) lyricState.value = 'error'
+    if (request === lyricRequest) lyricState.value = cached ? 'ready' : 'error'
   } finally {
     if (request === lyricRequest) window.clearTimeout(loadingTimer)
   }
@@ -203,7 +214,8 @@ async function control(action: PlayerAction) {
   controlBusy.value = true
   playbackRevision++
   try {
-    playback.value = await api<PlaybackSnapshot>('playback', action)
+    const next = await api<PlaybackSnapshot>('playback', action)
+    playback.value = mergePlaybackSnapshot(playback.value, next)
     syncClock()
   } catch { /* The next poll reconciles the controls with the player. */ }
   finally { controlBusy.value = false }
@@ -298,8 +310,15 @@ onMounted(async () => {
   }
   document.addEventListener('visibilitychange', syncVisibility)
   syncVisibility()
-  void pollPlayback()
-  pollTimer = window.setInterval(() => { void pollPlayback() }, 2200)
+  const playbackDesktop = window.desktopPlayback
+  if (playbackDesktop) {
+    unsubscribePlayback = playbackDesktop.onPlaybackChanged(applyPlaybackSnapshot)
+    try { applyPlaybackSnapshot(await playbackDesktop.getSnapshot()) }
+    catch { /* The next shared sample retries if the native bridge is temporarily unavailable. */ }
+  } else {
+    void pollPlayback()
+    pollTimer = window.setInterval(() => { void pollPlayback() }, 2200)
+  }
 })
 
 onBeforeUnmount(() => {
@@ -311,6 +330,8 @@ onBeforeUnmount(() => {
   sizeObserver?.disconnect()
   unsubscribe?.()
   unsubscribeHover?.()
+  unsubscribePlayback?.()
+  window.desktopPlayback?.setVisible(false)
   clearToolbarHideTimer()
   window.clearInterval(pollTimer)
   window.clearInterval(clockTimer)

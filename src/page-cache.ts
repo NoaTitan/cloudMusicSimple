@@ -1,10 +1,51 @@
 export const pageCacheTtlMs = 10 * 60 * 1000
 
+export interface PageCacheOptions<T> {
+  maxEntries?: number
+  maxWeight?: number
+  weightOf?: (data: T) => number
+}
+
+interface CacheEntry<T> {
+  data: T
+  expiresAt: number
+  weight: number
+}
+
 export class PageCache<T> {
-  private entries = new Map<string, { data: T; expiresAt: number }>()
+  private entries = new Map<string, CacheEntry<T>>()
   private pending = new Map<string, Promise<T>>()
+  private readonly maxEntries: number
+  private readonly maxWeight: number
+  private readonly weightOf: (data: T) => number
+  private totalWeight = 0
+
+  constructor(options: PageCacheOptions<T> = {}) {
+    this.maxEntries = options.maxEntries ?? 48
+    this.maxWeight = options.maxWeight ?? Infinity
+    this.weightOf = options.weightOf ?? (() => 1)
+  }
+
+  private pruneExpired(exceptKey?: string) {
+    const now = Date.now()
+    for (const [key, entry] of this.entries) {
+      if (key === exceptKey || now < entry.expiresAt) continue
+      this.entries.delete(key)
+      this.totalWeight -= entry.weight
+    }
+  }
+
+  private evict() {
+    for (const [key, entry] of this.entries) {
+      if (this.entries.size <= this.maxEntries && this.totalWeight <= this.maxWeight) break
+      this.entries.delete(key)
+      this.totalWeight -= entry.weight
+    }
+  }
 
   read(key: string) {
+    // Keep the requested stale entry as a refresh-failure fallback, but release other expired pages.
+    this.pruneExpired(key)
     const entry = this.entries.get(key)
     if (!entry) return undefined
     this.entries.delete(key)
@@ -20,12 +61,14 @@ export class PageCache<T> {
 
     const request = Promise.resolve().then(fetchPage).then(data => {
       if (this.pending.get(key) === request) {
+        this.pruneExpired(key)
+        const previous = this.entries.get(key)
+        if (previous) this.totalWeight -= previous.weight
         this.entries.delete(key)
-        this.entries.set(key, { data, expiresAt: Date.now() + pageCacheTtlMs })
-        if (this.entries.size > 48) {
-          const oldest = this.entries.keys().next().value
-          if (oldest !== undefined) this.entries.delete(oldest)
-        }
+        const weight = Math.max(0, this.weightOf(data))
+        this.entries.set(key, { data, expiresAt: Date.now() + pageCacheTtlMs, weight })
+        this.totalWeight += weight
+        this.evict()
       }
       return data
     }).finally(() => {
@@ -36,6 +79,8 @@ export class PageCache<T> {
   }
 
   delete(key: string) {
+    const entry = this.entries.get(key)
+    if (entry) this.totalWeight -= entry.weight
     this.entries.delete(key)
     this.pending.delete(key)
   }
@@ -43,5 +88,6 @@ export class PageCache<T> {
   clear() {
     this.entries.clear()
     this.pending.clear()
+    this.totalWeight = 0
   }
 }

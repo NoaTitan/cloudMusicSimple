@@ -2,10 +2,11 @@ import { readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import { createRequire } from 'node:module'
 import { extname, join, normalize, sep } from 'node:path'
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from 'electron'
-import { closeAudio, playerHost, playerOrigin, serveApi, setPlayerPort } from '../server/index.ts'
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray, webContents } from 'electron'
+import { closeAudio, playerHost, playerOrigin, samplePlayback, serveApi, setPlayerPort } from '../server/index.ts'
 import { electronDevApiPort } from '../server/dev-config.ts'
-import { closeDesktopLyrics, initDesktopLyrics, restoreDesktopLyrics } from './desktop-lyrics.ts'
+import { closeDesktopLyrics, getDesktopLyricsWindow, initDesktopLyrics, restoreDesktopLyrics } from './desktop-lyrics.ts'
+import { PlaybackBridge } from './playback-bridge.ts'
 import { rendererUrl } from './renderer-url.ts'
 
 const contentTypes: Record<string, string> = {
@@ -34,6 +35,8 @@ let tray: InstanceType<typeof Tray> | undefined
 let quitting = false
 let shuttingDown = false
 let shutdownComplete = false
+let playbackBridge: PlaybackBridge | undefined
+const trackedPlaybackSenders = new WeakSet<Electron.WebContents>()
 
 /** Serve the built interface from the same origin as the API, so every origin check still holds. */
 async function serveFile(req: IncomingMessage, res: ServerResponse) {
@@ -76,6 +79,42 @@ function startServer(port = 0) {
 
 function isMainWindowEvent(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
   return Boolean(window && event.senderFrame === event.sender.mainFrame && BrowserWindow.fromWebContents(event.sender) === window)
+}
+
+function isPlaybackEvent(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
+  const lyrics = getDesktopLyricsWindow()
+  return isMainWindowEvent(event) || Boolean(lyrics && event.senderFrame === event.sender.mainFrame && event.sender === lyrics.webContents)
+}
+
+function setNativePlaybackVisibility(sender: Electron.WebContents, visible: boolean) {
+  // Initial native show can precede renderer subscription; the renderer reports its own visibility later.
+  if (trackedPlaybackSenders.has(sender)) playbackBridge?.setVisible(sender.id, visible)
+}
+
+function registerPlaybackBridge() {
+  const bridge = new PlaybackBridge({
+    sample: samplePlayback,
+    send: (id, snapshot) => {
+      const contents = webContents.fromId(id)
+      if (contents && !contents.isDestroyed()) contents.send('desktop-playback:changed', snapshot)
+    },
+  })
+  playbackBridge = bridge
+  const track = (sender: Electron.WebContents) => {
+    if (trackedPlaybackSenders.has(sender)) return
+    trackedPlaybackSenders.add(sender)
+    sender.once('destroyed', () => bridge.unsubscribe(sender.id))
+  }
+  ipcMain.handle('desktop-playback:get-snapshot', event => {
+    if (!isPlaybackEvent(event)) throw new Error('Unauthorized playback request')
+    track(event.sender)
+    return bridge.subscribe(event.sender.id, false)
+  })
+  ipcMain.on('desktop-playback:set-visible', (event, visible: unknown) => {
+    if (!isPlaybackEvent(event) || typeof visible !== 'boolean') return
+    track(event.sender)
+    bridge.setVisible(event.sender.id, visible)
+  })
 }
 
 // Native fullscreen moves the traffic lights into the system toolbar above our content.
@@ -176,6 +215,11 @@ function createWindow() {
     event.preventDefault()
     created.hide()
   })
+  // Native hide/minimize events are authoritative even when a renderer is busy.
+  created.on('hide', () => setNativePlaybackVisibility(created.webContents, false))
+  created.on('show', () => setNativePlaybackVisibility(created.webContents, true))
+  created.on('minimize', () => setNativePlaybackVisibility(created.webContents, false))
+  created.on('restore', () => setNativePlaybackVisibility(created.webContents, true))
   created.on('page-title-updated', event => event.preventDefault())
   created.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url)
@@ -189,6 +233,8 @@ async function shutdown() {
   if (shuttingDown) return
   shuttingDown = true
   await closeDesktopLyrics()
+  playbackBridge?.close()
+  playbackBridge = undefined
   closeAudio()
   server?.close()
   server = undefined
@@ -203,6 +249,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     app.setAppUserModelId('com.cloudmusic.simple')
     registerWindowControls()
+    registerPlaybackBridge()
     initDesktopLyrics({ getMainWindow: () => window, preloadPath: preload })
     // Vite proxies renderer API calls to this fixed loopback server during development.
     await startServer(process.env.VITE_DEV_SERVER_URL ? electronDevApiPort : 0)

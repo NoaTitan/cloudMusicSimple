@@ -15,9 +15,15 @@ test('tone updates ignore virtualized rows but keep structural surface changes',
   const container = element(false, true)
   const text = { nodeType: 3 }
   const row = element()
+  const ignoredContainer = {
+    nodeType: 1,
+    matches: (selector: string) => selector.includes('.playlist-card'),
+    querySelector: () => { throw new Error('ignored subtrees must not be scanned') },
+  }
   assert.equal(mutationAffectsTones([]), false)
   assert.equal(mutationAffectsTones([record([text])]), false)
   assert.equal(mutationAffectsTones([record([row])]), false)
+  assert.equal(mutationAffectsTones([record([ignoredContainer])]), false)
   assert.equal(mutationAffectsTones([record([tone])]), true)
   assert.equal(mutationAffectsTones([record([], [tone])]), true)
   assert.equal(mutationAffectsTones([record([container])]), true)

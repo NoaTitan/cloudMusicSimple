@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
-import { emptyPlayback, maxBackgroundBytes, playbackPosition, type Lyrics, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Preferences, type Session, type Song, type TrackList } from '../shared/music'
+import { emptyPlayback, maxBackgroundBytes, mergePlaybackSnapshot, playbackPosition, type Lyrics, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Preferences, type Session, type Song, type TrackList } from '../shared/music'
 import { PageCache } from './page-cache'
 import { defaultPreferences, preferencesKey, readPreferences } from './preferences'
 
@@ -40,7 +40,8 @@ export const useMusic = defineStore('music', () => {
   const playerError = ref('')
   const accountError = ref('')
   const libraryError = ref('')
-  const likedIds = ref<string[]>([])
+  // A reactive Set avoids copying the full like list on every membership update.
+  const liked = ref(new Set<string>())
   const likeError = ref('')
   const likesRevision = ref(0)
   const pendingLikes = new Set<string>()
@@ -53,19 +54,32 @@ export const useMusic = defineStore('music', () => {
   const needsAuthorization = computed(() => !authenticated.value)
   const currentSongId = computed(() => playback.value.song?.id)
   const playingSongId = computed(() => playback.value.playing ? currentSongId.value : undefined)
-  const liked = computed(() => new Set(likedIds.value))
   let revision = 0
   let sessionRevision = 0
   let playbackRequest = false
+  let unsubscribeDesktopPlayback: (() => void) | undefined
   let sessionRequest = false
   let preferencesRevision = 0
   let preferencesSaving = false
   let pendingPreferences: Preferences | null = null
   const queuedControls = new Map<Control['type'], { action: Control; version: number }>()
   const sendingControls = new Set<Control['type']>()
-  const pages = new PageCache<TrackList | PlaylistDetail>()
-  const lyricPages = new PageCache<Lyrics>()
-  const recommendationPages = new PageCache<PlaylistRecommendations>()
+  // Bound both entry count and payload size so large playlists or lyrics cannot grow indefinitely.
+  const pages = new PageCache<TrackList | PlaylistDetail>({
+    maxEntries: 12,
+    maxWeight: 20_000,
+    weightOf: page => page.songs.length,
+  })
+  const lyricPages = new PageCache<Lyrics>({
+    maxEntries: 48,
+    maxWeight: 20_000,
+    weightOf: lyrics => lyrics.lines.length,
+  })
+  const recommendationPages = new PageCache<PlaylistRecommendations>({
+    maxEntries: 4,
+    maxWeight: 200,
+    weightOf: playlists => playlists.daily.length + playlists.personalized.length + playlists.highQuality.length,
+  })
 
   function cachePreferences() {
     try { localStorage.setItem(preferencesKey, JSON.stringify(preferences.value)) }
@@ -111,7 +125,7 @@ export const useMusic = defineStore('music', () => {
   }
 
   function clearLikes() {
-    likedIds.value = []
+    liked.value = new Set()
     likeError.value = ''
     pendingLikes.clear()
   }
@@ -169,7 +183,7 @@ export const useMusic = defineStore('music', () => {
     const version = revision
     try {
       const result = await api<{ ids: string[] }>('likes')
-      if (version === revision) likedIds.value = result.ids
+      if (version === revision) liked.value = new Set(result.ids)
     } catch (error) {
       if (version !== revision) return
       if (error instanceof ApiError && error.code === 'AUTH') expire()
@@ -181,11 +195,9 @@ export const useMusic = defineStore('music', () => {
     if (!authenticated.value || pendingLikes.has(id)) return
     pendingLikes.add(id)
     const version = revision
-    const previous = likedIds.value
-    const updated = new Set(previous)
-    if (next) updated.add(id)
-    else updated.delete(id)
-    likedIds.value = [...updated]
+    const previous = liked.value.has(id)
+    if (next) liked.value.add(id)
+    else liked.value.delete(id)
     likeError.value = ''
     try {
       await api<{ id: string; liked: boolean }>('likes', { id, liked: next })
@@ -194,7 +206,8 @@ export const useMusic = defineStore('music', () => {
       likesRevision.value++
     } catch (error) {
       if (version !== revision) return
-      likedIds.value = previous
+      if (previous) liked.value.add(id)
+      else liked.value.delete(id)
       if (error instanceof ApiError && error.code === 'AUTH') expire()
       else likeError.value = error instanceof Error ? error.message : '喜欢操作失败'
     } finally {
@@ -239,21 +252,55 @@ export const useMusic = defineStore('music', () => {
     } finally { accountBusy.value = false }
   }
 
+  function applyPlaybackSnapshot(next: PlaybackPoll, current = playback.value) {
+    if (next.sampledAt < current.sampledAt) return
+    if (next.error && next.error !== current.error) playerError.value = next.error
+    playback.value = mergePlaybackSnapshot(current, next)
+  }
+
+  /** Electron windows share the main-process sampler; browser mode keeps the HTTP fallback. */
+  function syncDesktopPlayback(visible: boolean) {
+    const desktop = window.desktopPlayback
+    if (!desktop) return false
+    desktop.setVisible(visible)
+    if (!visible || !authenticated.value) return true
+    if (!unsubscribeDesktopPlayback) {
+      unsubscribeDesktopPlayback = desktop.onPlaybackChanged(next => {
+        if (playerBusy.value || sendingControls.has('seek')) return
+        applyPlaybackSnapshot(next)
+      })
+    }
+    void readPlayback()
+    return true
+  }
+
+  function disconnectDesktopPlayback() {
+    unsubscribeDesktopPlayback?.()
+    unsubscribeDesktopPlayback = undefined
+    window.desktopPlayback?.setVisible(false)
+  }
+
   async function readPlayback() {
     if (!authenticated.value || playerBusy.value || playbackRequest || sendingControls.has('seek')) return
     const version = revision
     const playbackVersion = playback.value
     playbackRequest = true
     try {
+      const desktop = window.desktopPlayback
+      if (desktop) {
+        const now = await desktop.getSnapshot()
+        if (version === revision && playbackVersion === playback.value && !playerBusy.value && !sendingControls.has('seek')) {
+          applyPlaybackSnapshot(now, playbackVersion)
+        }
+        return
+      }
       const endpoint = playbackVersion.queueVersion
         ? `playback?queueVersion=${encodeURIComponent(playbackVersion.queueVersion)}`
         : 'playback'
       const now = await api<PlaybackPoll>(endpoint)
       // Keep the queue and version together, and discard samples overtaken by user controls.
       if (version === revision && playbackVersion === playback.value && !playerBusy.value && !sendingControls.has('seek')) {
-        if (now.error && now.error !== playbackVersion.error) playerError.value = now.error
-        const queue = now.queueVersion && now.queueVersion === playbackVersion.queueVersion ? playbackVersion.queue : now.queue
-        if (queue) playback.value = { ...now, queue }
+        applyPlaybackSnapshot(now, playbackVersion)
       }
     } catch (error) {
       if (version !== revision) return
@@ -314,9 +361,7 @@ export const useMusic = defineStore('music', () => {
       const state = await api<PlaybackSnapshot>('playback', action)
       if (version !== revision) return false
       // Actions still return a full queue. Keep its identity when only playback changed.
-      playback.value = state.queueVersion && state.queueVersion === playback.value.queueVersion
-        ? { ...state, queue: playback.value.queue }
-        : state
+      playback.value = mergePlaybackSnapshot(playback.value, state)
       if (state.error) playerError.value = state.error
       return true
     } catch (error) {
@@ -361,8 +406,10 @@ export const useMusic = defineStore('music', () => {
 
   async function loadBackground() {
     try {
-      const response = await fetch(new URL('/api/background', window.location.origin), { cache: 'no-store' })
-      background.value = response.ok ? `/api/background?v=${Date.now()}` : ''
+      // Probe metadata only; the versioned URL performs the single actual image load.
+      const response = await fetch(new URL('/api/background', window.location.origin), { method: 'HEAD', cache: 'no-store' })
+      const etag = response.headers.get('etag')
+      background.value = response.ok ? `/api/background?v=${encodeURIComponent(etag ?? Date.now())}` : ''
     } catch { background.value = '' }
   }
 
@@ -372,8 +419,8 @@ export const useMusic = defineStore('music', () => {
     backgroundError.value = ''
     try {
       if (file.size > maxBackgroundBytes) throw new ApiError('图片太大，请换一张 8 MB 以内的图片', 'INVALID_INPUT')
-      await api<{ type: string }>('background', { data: await readFileAsBase64(file) })
-      background.value = `/api/background?v=${Date.now()}`
+      const saved = await api<{ type: string; etag: string }>('background', { data: await readFileAsBase64(file) })
+      background.value = `/api/background?v=${encodeURIComponent(saved.etag ?? Date.now())}`
     } catch (error) {
       backgroundError.value = error instanceof Error ? error.message : '背景图上传失败'
     } finally { backgroundBusy.value = false }
@@ -393,8 +440,8 @@ export const useMusic = defineStore('music', () => {
 
   return {
     preferences, session, playback, pendingSong, position, tickPlayback, currentSongId, playingSongId, playlists, playerError, accountError, libraryError,
-    likedIds, liked, likeError, likesRevision, playerBusy, accountBusy, authenticated, needsAuthorization, expire, setPreference, loadPreferences,
-    readPage, loadPage, readDiscoverPlaylists, loadDiscoverPlaylists, loadLyrics, loadPlaylists, loadLikes, setLiked, refreshSession, connect, disconnect, readPlayback, act, seekTo,
+    liked, likeError, likesRevision, playerBusy, accountBusy, authenticated, needsAuthorization, expire, setPreference, loadPreferences,
+    readPage, loadPage, readDiscoverPlaylists, loadDiscoverPlaylists, loadLyrics, loadPlaylists, loadLikes, setLiked, refreshSession, connect, disconnect, readPlayback, syncDesktopPlayback, disconnectDesktopPlayback, act, seekTo,
     background, backgroundBusy, backgroundError, loadBackground, uploadBackground, clearBackground,
   }
 })

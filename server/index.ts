@@ -52,6 +52,12 @@ export async function saveDesktopLyricsSettings(settings: DesktopLyricsSettings)
 
 export function closeAudio() { community.close() }
 
+/** Let the Electron main process share one playback sampler across all renderer windows. */
+export async function samplePlayback(queueVersion: string | null) {
+  await settingsReady
+  return community.playback(queueVersion)
+}
+
 function send(res: ServerResponse, status: number, value: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
   res.end(JSON.stringify(value))
@@ -94,9 +100,13 @@ export async function readPreferencesBody(req: IncomingMessage): Promise<Prefere
 
 class ImageResponse {
   readonly image: BackgroundImage
+  readonly head: boolean
+  readonly notModified: boolean
 
-  constructor(image: BackgroundImage) {
+  constructor(image: BackgroundImage, head = false, notModified = false) {
     this.image = image
+    this.head = head
+    this.notModified = notModified
   }
 }
 
@@ -176,14 +186,17 @@ async function route(req: IncomingMessage): Promise<unknown> {
       await persistSettings({ preferences })
       return { preferences }
     }
-    case 'GET /api/background': {
+    case 'GET /api/background':
+    case 'HEAD /api/background': {
       const image = await backgroundFile.load()
       if (!image) throw new ServiceError(404, 'NOT_FOUND', '还没有设置背景图')
-      return new ImageResponse(image)
+      const head = req.method === 'HEAD'
+      const notModified = !head && req.headers['if-none-match'] === image.etag
+      return new ImageResponse(image, head, notModified)
     }
     case 'POST /api/background': {
       const image = await backgroundFile.save(await readBackground(req))
-      return { type: image.type, bytes: image.data.length }
+      return { type: image.type, bytes: image.data.length, etag: image.etag }
     }
     case 'POST /api/background/clear':
       await backgroundFile.clear()
@@ -240,8 +253,19 @@ export async function serveApi(req: IncomingMessage, res: ServerResponse) {
     await settingsReady
     const value = await route(req)
     if (value instanceof ImageResponse) {
-      res.writeHead(200, { 'Content-Type': backgroundContentType(value.image.type), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
-      res.end(value.image.data)
+      const headers = {
+        'Content-Type': backgroundContentType(value.image.type),
+        'Cache-Control': 'no-cache',
+        'ETag': value.image.etag,
+        'X-Content-Type-Options': 'nosniff',
+      }
+      if (value.notModified) {
+        res.writeHead(304, headers).end()
+        return
+      }
+      res.writeHead(200, { ...headers, 'Content-Length': value.image.data.length })
+      if (!value.head) res.end(value.image.data)
+      else res.end()
       return
     }
     send(res, 200, value)

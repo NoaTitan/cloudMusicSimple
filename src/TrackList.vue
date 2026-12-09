@@ -15,6 +15,8 @@ const last = ref(19)
 const start = computed(() => virtual.value ? first.value : 0)
 const finish = computed(() => virtual.value ? last.value : props.songs.length)
 const items = computed(() => props.songs.slice(start.value, finish.value))
+// The list identity changes only when a page is replaced, so playback does not refilter every row click.
+const playableIds = computed(() => props.songs.filter(item => item.availability !== 'unavailable').map(item => item.id))
 let viewport: HTMLElement | null | undefined
 let observer: ResizeObserver | undefined
 let frame = 0
@@ -53,7 +55,7 @@ function time(value: number) {
 }
 
 function playFrom(song: Song) {
-  const ids = props.songs.filter(item => item.availability !== 'unavailable').map(item => item.id)
+  const ids = playableIds.value
   if (ids.length) void store.act({ type: 'play', ids, start: song.id }, song)
 }
 </script>

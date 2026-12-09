@@ -40,6 +40,11 @@ export class NetworkPlayer {
     this.apply({ mode })
   }
 
+  /** IDs that must remain in the community catalog while the queue is active. */
+  queueIds() {
+    return this.state.queue.map(song => song.id)
+  }
+
   private apply(patch: Partial<PlaybackSnapshot>) {
     this.state = { ...this.state, ...patch }
   }

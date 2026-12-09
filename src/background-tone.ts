@@ -4,6 +4,8 @@ export interface ToneImage { width: number; height: number; data: Uint8ClampedAr
 
 export const accountTextSurfaces = '.account-panel :is(.account-title, .account-status, .account-error, .account-qr small, .setting > span:first-child)'
 export const toneSurfaces = '.sidebar, .topbar, .search-form, .account-button, .account-panel, .player, .queue-panel, .player-notice, #main, .track-table, .empty-state, .notice, .section-header, .page-intro, .page-symbol, ' + accountTextSurfaces
+// These subtrees churn during virtualization but never contain a tone surface themselves.
+const ignoredToneNodes = '.playlist-grid, .playlist-card, .track-row, .sidebar-playlists, .sidebar-playlist-virtual, .sidebar-playlist-row, .lyrics-viewport, .lyrics-list, .lyrics-virtual li, .queue-item, .queue-status, .lyric-translation'
 
 interface ToneMutationNode {
   nodeType: number
@@ -19,7 +21,7 @@ interface ToneMutationRecord {
 function nodesAffectTones(nodes: ArrayLike<ToneMutationNode>) {
   for (let index = 0; index < nodes.length; index++) {
     const node = nodes[index]
-    if (node.nodeType !== 1) continue
+    if (node.nodeType !== 1 || node.matches?.(ignoredToneNodes)) continue
     if (node.matches?.(toneSurfaces) || node.querySelector?.(toneSurfaces)) return true
   }
   return false

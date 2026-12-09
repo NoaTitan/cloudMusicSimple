@@ -30,6 +30,7 @@ export class PlayOrder {
   private mode: PlayMode
   private length = 0
   private order: number[] = []
+  private positions = new Map<number, number>()
   private cursor = -1
 
   constructor(mode: PlayMode = 'loop') { this.mode = mode }
@@ -39,6 +40,7 @@ export class PlayOrder {
   reset(length: number) {
     this.length = Math.max(0, length)
     this.order = []
+    this.positions.clear()
     this.cursor = -1
   }
 
@@ -46,12 +48,18 @@ export class PlayOrder {
     if (count <= 0) return
     const start = this.length
     this.length += count
-    if (this.mode === 'shuffle') for (let index = start; index < this.length; index++) this.order.push(index)
+    if (this.mode === 'shuffle') {
+      for (let index = start; index < this.length; index++) {
+        this.positions.set(index, this.order.length)
+        this.order.push(index)
+      }
+    }
   }
 
   setMode(mode: PlayMode, currentIndex: number) {
     this.mode = mode
     this.order = []
+    this.positions.clear()
     this.cursor = -1
     if (mode === 'shuffle' && this.length > 0) this.build(this.valid(currentIndex))
   }
@@ -88,8 +96,8 @@ export class PlayOrder {
   }
 
   private locate(index: number) {
-    if (this.order.length !== this.length || !this.order.includes(index)) this.build(this.valid(index))
-    else this.cursor = this.order.indexOf(index)
+    if (this.order.length !== this.length || !this.positions.has(index)) this.build(this.valid(index))
+    else this.cursor = this.positions.get(index)!
   }
 
   private build(first: number) {
@@ -102,6 +110,8 @@ export class PlayOrder {
       rest[swap] = held
     }
     this.order = [first, ...rest]
+    this.positions.clear()
+    for (let index = 0; index < this.order.length; index++) this.positions.set(this.order[index], index)
     this.cursor = 0
   }
 }

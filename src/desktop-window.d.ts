@@ -1,4 +1,4 @@
-import type { DesktopLyricsState } from '../shared/music'
+import type { DesktopLyricsState, PlaybackSnapshot } from '../shared/music'
 
 export interface DesktopWindowState {
   maximized: boolean
@@ -15,6 +15,11 @@ declare global {
       close(): void
       getState(): Promise<DesktopWindowState>
       onStateChanged(listener: (state: DesktopWindowState) => void): () => void
+    }
+    desktopPlayback?: {
+      getSnapshot(): Promise<PlaybackSnapshot>
+      setVisible(visible: boolean): void
+      onPlaybackChanged(listener: (snapshot: PlaybackSnapshot) => void): () => void
     }
     desktopLyrics?: {
       open(): Promise<DesktopLyricsState>

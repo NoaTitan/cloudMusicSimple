@@ -5,6 +5,7 @@ import App from './App.vue'
 import DiscoverPlaylistsPage from './DiscoverPlaylistsPage.vue'
 import MusicPage from './MusicPage.vue'
 import NowPlayingPage from './NowPlayingPage.vue'
+import { prefersReducedMotion } from '../shared/music'
 import { useMusic } from './store'
 import './style.css'
 
@@ -27,7 +28,7 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 router.beforeResolve((to, from) => {
   const switchesPlaybackPage = (to.name === 'now-playing') !== (from.name === 'now-playing')
   if (!from.name || !switchesPlaybackPage || document.hidden || typeof document.startViewTransition !== 'function') return
-  if (reducedMotion.matches || useMusic(pinia).preferences.reducedMotion) return
+  if (prefersReducedMotion(useMusic(pinia).preferences, reducedMotion.matches)) return
 
   // Let Vue Router commit the new layout after the browser captures the old one.
   return new Promise<void>(resolve => {

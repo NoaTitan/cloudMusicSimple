@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { maxBackgroundBytes } from '../shared/music.ts'
-import { createBackgroundFile, detectImageType } from '../server/background-file.ts'
+import { backgroundFile, createBackgroundFile, detectImageType } from '../server/background-file.ts'
+import { playerHost, playerOrigin, playerPort, serveApi } from '../server/index.ts'
 import { ServiceError } from '../server/player.ts'
 
 const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
@@ -30,18 +32,69 @@ test('a saved background survives a reload and replacing it leaves a single file
   await withDirectory(async (directory) => {
     const file = createBackgroundFile(directory)
     assert.equal(await file.load(), null)
-    await file.save(png)
-    const loaded = await file.load()
+    const saved = await file.save(png)
+    assert.match(saved.etag, /^"[a-f0-9]{64}"$/)
+
+    const reloaded = createBackgroundFile(directory)
+    const loaded = await reloaded.load()
     assert.equal(loaded?.type, 'png')
     assert.deepEqual(loaded?.data, png)
-    await file.save(jpeg)
-    const replaced = await file.load()
+    assert.equal(loaded?.etag, saved.etag)
+    assert.equal(await reloaded.load(), loaded)
+
+    await reloaded.save(jpeg)
+    const replaced = await reloaded.load()
     assert.equal(replaced?.type, 'jpeg')
     assert.deepEqual(replaced?.data, jpeg)
+    assert.notEqual(replaced?.etag, loaded?.etag)
     assert.deepEqual(await readdir(directory), ['background.jpg'])
-    await file.clear()
-    assert.equal(await file.load(), null)
+    await reloaded.clear()
+    assert.equal(await reloaded.load(), null)
   })
+})
+
+test('background metadata routes support HEAD, ETag revalidation and empty 304 bodies', async t => {
+  const image = { type: 'png' as const, data: png, etag: '"fixture-etag"' }
+  t.mock.method(backgroundFile, 'load', async () => image)
+  const request = (method: string, headers: Record<string, string> = {}) => ({
+    method,
+    url: '/api/background',
+    headers: { host: `${playerHost}:${playerPort}`, origin: playerOrigin, ...headers },
+    async *[Symbol.asyncIterator]() {},
+  }) as unknown as IncomingMessage
+  const response = () => {
+    const state = { status: 0, headers: {} as Record<string, unknown>, body: Buffer.alloc(0) }
+    const stream = {
+      writeHead(status: number, headers: Record<string, unknown>) {
+        state.status = status
+        state.headers = headers
+        return stream
+      },
+      end(chunk?: unknown) {
+        state.body = chunk ? Buffer.from(chunk as Uint8Array) : Buffer.alloc(0)
+        return stream
+      },
+    } as unknown as ServerResponse
+    return { stream, state }
+  }
+
+  const head = response()
+  await serveApi(request('HEAD'), head.stream)
+  assert.equal(head.state.status, 200)
+  assert.equal(head.state.headers.ETag, image.etag)
+  assert.equal(head.state.headers['Content-Length'], png.length)
+  assert.equal(head.state.body.length, 0)
+
+  const cached = response()
+  await serveApi(request('GET', { 'if-none-match': image.etag }), cached.stream)
+  assert.equal(cached.state.status, 304)
+  assert.equal(cached.state.headers.ETag, image.etag)
+  assert.equal(cached.state.body.length, 0)
+
+  const full = response()
+  await serveApi(request('GET'), full.stream)
+  assert.equal(full.state.status, 200)
+  assert.deepEqual(full.state.body, png)
 })
 
 test('unsupported and oversized uploads are rejected without touching the stored background', async () => {

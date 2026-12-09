@@ -110,7 +110,7 @@ onBeforeUnmount(() => {
   <div v-if="queueOpen" id="playback-queue" ref="queuePanel" class="queue-panel glass" role="region" aria-label="播放队列" tabindex="-1">
     <div class="queue-title"><strong>播放队列 <small>{{ store.playback.queue.length }} 首</small></strong></div>
     <p v-if="!store.playback.queue.length" class="queue-empty">播放歌曲或把它加入队列</p>
-    <PlaybackQueue v-else :queue="store.playback.queue" :current-index="store.playback.index" :reduced-motion="store.preferences.reducedMotion" @select="selectTrack" />
+    <PlaybackQueue v-else :queue="store.playback.queue" :current-index="store.playback.index" :reduced-motion="store.preferences.performanceMode" @select="selectTrack" />
   </div>
   <div class="player-wrapper">
     <div v-if="store.playerError || store.likeError" class="player-notice glass" role="status">

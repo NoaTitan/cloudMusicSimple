@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { DesktopLyricsState } from '../shared/music'
+import type { DesktopLyricsState, PlaybackSnapshot } from '../shared/music'
 import type { DesktopWindowState } from '../src/desktop-window'
 
 contextBridge.exposeInMainWorld('desktopWindow', {
@@ -12,6 +12,16 @@ contextBridge.exposeInMainWorld('desktopWindow', {
     const handler = (_event: Electron.IpcRendererEvent, state: DesktopWindowState) => listener(state)
     ipcRenderer.on('window:state-changed', handler)
     return () => ipcRenderer.removeListener('window:state-changed', handler)
+  },
+})
+
+contextBridge.exposeInMainWorld('desktopPlayback', {
+  getSnapshot: () => ipcRenderer.invoke('desktop-playback:get-snapshot') as Promise<PlaybackSnapshot>,
+  setVisible: (visible: boolean) => ipcRenderer.send('desktop-playback:set-visible', visible),
+  onPlaybackChanged: (listener: (snapshot: PlaybackSnapshot) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: PlaybackSnapshot) => listener(snapshot)
+    ipcRenderer.on('desktop-playback:changed', handler)
+    return () => ipcRenderer.removeListener('desktop-playback:changed', handler)
   },
 })
 

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import type { IncomingMessage } from 'node:http'
 import { test, type TestContext } from 'node:test'
-import { emptyPlayback, playbackPosition, type PlayMode, type Song } from '../shared/music.ts'
+import { emptyPlayback, playbackPosition, prefersReducedMotion, type PlayMode, type Song } from '../shared/music.ts'
 import { CommunityMusic, communitySong, communitySource, likeParams, playlistItem, sessionCookie } from '../server/community.ts'
 import { readAction, readPreferencesBody } from '../server/index.ts'
 import type { MpvEvent } from '../server/mpv.ts'
 import { NetworkPlayer } from '../server/network-player.ts'
-import { playableTracks, ServiceError } from '../server/player.ts'
+import { playableTracks, PlayOrder, ServiceError } from '../server/player.ts'
 import { mergeSettings, parseSettings } from '../server/settings-file.ts'
 import { defaultPreferences, preferencesKey, readPreferences } from '../src/preferences.ts'
 
@@ -71,10 +71,12 @@ test('community results normalize playlist track metadata and upstream restricti
 })
 
 test('saved preferences survive reload, with safe defaults for corrupt or unavailable storage', () => {
-  const written = { reducedMotion: true, opaque: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
+  const written = { performanceMode: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
   assert.deepEqual(readPreferences({ getItem: key => key === preferencesKey ? JSON.stringify(written) : null }), written)
-  assert.deepEqual(readPreferences({ getItem: () => '{"volume":900,"opaque":"true"}' }), defaultPreferences)
-  assert.deepEqual(readPreferences({ getItem: () => '{"opaque":true,"reducedMotion":true}' }), { opaque: true, reducedMotion: true, backgroundVeil: 35, sidebarCollapsed: false, showTranslation: false })
+  assert.deepEqual(readPreferences({ getItem: () => '{"volume":900,"performanceMode":"true"}' }), defaultPreferences)
+  assert.deepEqual(readPreferences({ getItem: () => '{"opaque":true,"reducedMotion":true}' }), { ...defaultPreferences, performanceMode: true })
+  assert.deepEqual(readPreferences({ getItem: () => '{"opaque":true,"performanceMode":false}' }), defaultPreferences)
+  assert.deepEqual(readPreferences({ getItem: () => '{"reducedMotion":true,"performanceMode":false}' }), defaultPreferences)
   assert.equal(readPreferences({ getItem: () => '{"showTranslation":true}' }).showTranslation, true)
   assert.equal(readPreferences({ getItem: () => '{"showTranslation":"true"}' }).showTranslation, false)
   assert.deepEqual(readPreferences({ getItem: () => '{"backgroundVeil":500}' }), { ...defaultPreferences, backgroundVeil: 80 })
@@ -83,13 +85,21 @@ test('saved preferences survive reload, with safe defaults for corrupt or unavai
   assert.deepEqual(readPreferences({ getItem: () => { throw new Error('storage disabled') } }), defaultPreferences)
 })
 
+test('performance mode and system preferences both reduce motion', () => {
+  assert.equal(prefersReducedMotion(defaultPreferences), false)
+  assert.equal(prefersReducedMotion(defaultPreferences, true), true)
+  assert.equal(prefersReducedMotion({ ...defaultPreferences, performanceMode: true }), true)
+})
+
 test('preference requests normalize valid values and reject invalid bodies', async () => {
   const request = (value: unknown) => ({
     async *[Symbol.asyncIterator]() { yield JSON.stringify(value) },
   }) as unknown as IncomingMessage
-  const written = { reducedMotion: true, opaque: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
+  const written = { performanceMode: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
   const invalid = (error: unknown) => error instanceof ServiceError && error.code === 'INVALID_INPUT'
   assert.deepEqual(await readPreferencesBody(request(written)), written)
+  assert.deepEqual(await readPreferencesBody(request({ opaque: true, reducedMotion: true })), { ...defaultPreferences, performanceMode: true })
+  assert.deepEqual(await readPreferencesBody(request({ performanceMode: false, opaque: true })), defaultPreferences)
   assert.deepEqual(await readPreferencesBody(request({ backgroundVeil: 500 })), { ...defaultPreferences, backgroundVeil: 80 })
   await assert.rejects(readPreferencesBody(request(null)), invalid)
   await assert.rejects(readPreferencesBody(request('bad')), invalid)
@@ -291,6 +301,66 @@ test('favorites distinguish an empty account from a missing system playlist or t
   await assert.rejects(() => community.favorite(), upstreamError)
 })
 
+test('playlist detail batches run with bounded concurrency and preserve track order', async t => {
+  const ids = Array.from({ length: 500 }, (_, index) => String(index + 1))
+  let active = 0
+  let maximum = 0
+  const community = communityFixture(t, (name, options) => {
+    if (name === 'playlist_detail') return { playlist: { id: 8, name: '大型歌单', trackIds: ids.map(id => ({ id })), trackCount: ids.length } }
+    assert.equal(name, 'song_detail')
+    active++
+    maximum = Math.max(maximum, active)
+    return new Promise(resolve => setTimeout(() => {
+      active--
+      const batch = String(options.ids).split(',')
+      resolve({ songs: batch.toReversed().map(id => ({ id, name: `曲目 ${id}` })) })
+    }, 5))
+  })
+
+  const result = await community.playlist('8')
+  assert.equal(maximum, 3)
+  assert.deepEqual(result.songs.map(song => song.id), ids)
+})
+
+test('the track catalog is LRU bounded and always protects active queue IDs', async t => {
+  const items = Array.from({ length: 8001 }, (_, index) => ({ id: index + 1, name: `曲目 ${index + 1}` }))
+  const community = communityFixture(t, name => {
+    assert.equal(name, 'recommend_songs')
+    return { data: { dailySongs: items } }
+  })
+  const internals = community as unknown as {
+    catalog: Map<string, Song>
+    player: { queueIds(): string[] }
+  }
+  t.mock.method(internals.player, 'queueIds', () => ['1'])
+
+  await community.daily()
+  assert.equal(internals.catalog.size, 8000)
+  assert.equal(internals.catalog.has('1'), true)
+  assert.equal(internals.catalog.has('2'), false)
+  assert.equal(internals.catalog.has('8001'), true)
+})
+
+test('playback refetches metadata evicted from the bounded catalog', async t => {
+  const requested: string[] = []
+  const community = communityFixture(t, (name, options) => {
+    assert.equal(name, 'song_detail')
+    const batch = String(options.ids).split(',')
+    requested.push(...batch)
+    return { songs: batch.map(id => ({ id, name: `曲目 ${id}` })) }
+  })
+  const internals = community as unknown as {
+    player: { act(action: unknown, catalog: Map<string, Song>, snapshot: boolean): Promise<unknown> }
+  }
+  t.mock.method(internals.player, 'act', async (_action: unknown, catalog: Map<string, Song>) => {
+    assert.equal(catalog.has('99'), true)
+    return { ok: true }
+  })
+
+  assert.deepEqual(await community.act({ type: 'play-all', ids: ['99'] }, false), { ok: true })
+  assert.deepEqual(requested, ['99'])
+})
+
 test('saved settings preserve supported play modes and fall back to list loop for invalid content', () => {
   assert.deepEqual(parseSettings('{"playMode":"shuffle"}'), { playMode: 'shuffle' })
   assert.deepEqual(parseSettings('{"playMode":"repeat-one"}'), { playMode: 'repeat-one' })
@@ -301,13 +371,28 @@ test('saved settings preserve supported play modes and fall back to list loop fo
 })
 
 test('saved settings preserve preferences when play mode and interface settings change', () => {
-  const preferences = { reducedMotion: true, opaque: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
+  const preferences = { performanceMode: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
   const settings = { playMode: 'shuffle' as const, preferences }
   assert.deepEqual(parseSettings(JSON.stringify(settings)), settings)
   assert.deepEqual(parseSettings('{"playMode":"loop","preferences":"bad"}'), { playMode: 'loop' })
   assert.deepEqual(mergeSettings(settings, { playMode: 'loop' }), { playMode: 'loop', preferences })
   const updated = { ...preferences, backgroundVeil: 60 }
   assert.deepEqual(mergeSettings(settings, { preferences: updated }), { playMode: 'shuffle', preferences: updated })
+})
+
+test('shuffle order maintains an index-to-position map across rebuilds, appends and resets', () => {
+  const order = new PlayOrder('shuffle')
+  order.reset(1000)
+  order.setMode('shuffle', 10)
+  const internals = order as unknown as { order: number[]; positions: Map<number, number> }
+  assert.equal(internals.positions.size, 1000)
+  for (const [index, position] of internals.positions) assert.equal(internals.order[position], index)
+
+  order.append(500)
+  assert.equal(internals.positions.size, 1500)
+  for (const [index, position] of internals.positions) assert.equal(internals.order[position], index)
+  order.reset(2)
+  assert.equal(internals.positions.size, 0)
 })
 
 test('list loop wraps to the first track when the queue ends', async () => {

@@ -124,6 +124,11 @@ function cursorIsOverUnlock(cursor: Electron.Point, bounds: Electron.Rectangle) 
 function updateHoverTracking() {
   const target = lyricsWindow
   if (!target || target.isDestroyed()) return
+  // Hidden and minimized native windows do not need cursor samples.
+  if (!target.isVisible() || target.isMinimized()) {
+    stopHoverTracking()
+    return
+  }
   const bounds = contentBounds ?? target.getContentBounds()
   contentBounds = bounds
   // One native cursor sample feeds both hover and the locked unlock hotspot.
@@ -144,9 +149,11 @@ function stopHoverTracking() {
 
 function startHoverTracking() {
   stopHoverTracking()
+  const target = lyricsWindow
+  if (!target || target.isDestroyed() || !target.isVisible() || target.isMinimized()) return
   updateHoverTracking()
   // Native tracking covers transparent drag regions; unlocked windows can poll less often.
-  interactionTimer = setInterval(updateHoverTracking, settings.locked ? 40 : 100)
+  interactionTimer = setInterval(updateHoverTracking, settings.locked ? 40 : 150)
   interactionTimer.unref()
 }
 
@@ -194,7 +201,6 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      backgroundThrottling: false,
     },
   })
   lyricsWindow = created
@@ -222,6 +228,10 @@ function createWindow() {
   })
   created.on('move', () => { rememberBounds(created); scheduleBoundsSave() })
   created.on('resize', () => { rememberBounds(created); scheduleBoundsSave() })
+  created.on('show', startHoverTracking)
+  created.on('hide', stopHoverTracking)
+  created.on('minimize', stopHoverTracking)
+  created.on('restore', startHoverTracking)
   void created.loadURL(rendererUrl('/desktop-lyrics.html'))
 }
 
@@ -323,6 +333,10 @@ export function initDesktopLyrics(options: { getMainWindow: () => BrowserWindow 
       || typeof size.height !== 'number' || !Number.isFinite(size.height)) return
     resizeWindow(size.width, size.height)
   })
+}
+
+export function getDesktopLyricsWindow() {
+  return lyricsWindow
 }
 
 export async function restoreDesktopLyrics() {
