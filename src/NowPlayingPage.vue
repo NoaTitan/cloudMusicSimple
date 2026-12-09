@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ChevronLeft, Languages, Music2 } from 'lucide-vue-next'
 import { activeLineIndex } from '../shared/lyrics'
 import type { Lyrics } from '../shared/music'
+import { useScrollFollow } from './scroll-follow'
 import { ApiError, useMusic } from './store'
 
 const store = useMusic()
@@ -24,9 +25,8 @@ const loading = ref(false)
 const failure = ref('')
 const coverFailed = ref(false)
 const viewport = ref<HTMLElement>()
+const { following, onWheel, onTouchStart, onTouchMove, onScrollKey } = useScrollFollow(viewport)
 let request = 0
-let resumeTimer: number | undefined
-let pausedUntil = 0
 
 async function load(force = false) {
   const id = ++request
@@ -51,19 +51,16 @@ async function load(force = false) {
   }
 }
 
-function pauseAutoScroll() {
-  pausedUntil = Date.now() + 4000
-  window.clearTimeout(resumeTimer)
-  resumeTimer = window.setTimeout(() => {
-    pausedUntil = 0
-    void nextTick(() => scrollActive())
-  }, 4000)
+function resumeFollowing() {
+  following.value = true
+  viewport.value?.focus({ preventScroll: true })
+  scrollActive()
 }
 
 function scrollActive(immediate = false) {
   const container = viewport.value
   const index = activeIndex.value
-  if (!container || index < 0 || Date.now() < pausedUntil) return
+  if (!container || index < 0 || !following.value) return
   const line = container.querySelector<HTMLElement>(`[data-lyric-index="${index}"]`)
   if (!line) return
   // Use layout offsets so the active row's scale animation cannot shift its scroll target.
@@ -81,13 +78,16 @@ function onKey(event: KeyboardEvent) {
   if (event.key === 'Escape') goBack()
 }
 
-watch(() => displayedSong.value?.id, () => { void load() }, { immediate: true })
+watch(() => displayedSong.value?.id, () => {
+  // Reading belongs to one song; the next song starts with its own active line.
+  following.value = true
+  void load()
+}, { immediate: true })
 watch(coverUrl, () => { coverFailed.value = false })
 watch(activeIndex, () => { void nextTick(() => scrollActive()) })
 // Measure the new row heights after Vue adds or removes translations.
 watch(showTranslation, () => scrollActive(true), { flush: 'post' })
 watch(lyrics, () => {
-  pausedUntil = 0
   void nextTick(() => scrollActive(true))
 }, { flush: 'post' })
 
@@ -96,7 +96,6 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   request++
-  window.clearTimeout(resumeTimer)
   document.removeEventListener('keydown', onKey)
 })
 </script>
@@ -129,13 +128,14 @@ onBeforeUnmount(() => {
           <Music2 v-else :size="64" :stroke-width="1.2" />
         </div>
         <header class="now-playing-meta">
-          <h1>{{ displayedSong.title }}</h1>
-          <p>{{ displayedSong.album }} · {{ displayedSong.artist }}</p>
+          <h1 :title="displayedSong.title">{{ displayedSong.title }}</h1>
+          <p :title="`${displayedSong.album} · ${displayedSong.artist}`">{{ displayedSong.album }} · {{ displayedSong.artist }}</p>
         </header>
       </div>
 
       <div class="now-playing-details">
-        <div ref="viewport" class="lyrics-viewport" @wheel.passive="pauseAutoScroll" @touchstart.passive="pauseAutoScroll">
+        <div ref="viewport" class="lyrics-viewport" :tabindex="lyricLines.length ? 0 : undefined" role="region" aria-label="歌词"
+          @wheel.passive="onWheel" @touchstart.passive="onTouchStart" @touchmove.passive="onTouchMove" @keydown="onScrollKey">
           <div v-if="loading" class="lyrics-state" role="status"><span class="spinner"></span><span>正在加载歌词…</span></div>
           <div v-else-if="failure" class="lyrics-state lyrics-error" role="alert">
             <strong>{{ failure }}</strong>
@@ -149,7 +149,16 @@ onBeforeUnmount(() => {
             </li>
           </ol>
         </div>
+        <button v-if="!following && activeIndex >= 0" type="button" class="return-lyric" @click="resumeFollowing">回到当前歌词</button>
       </div>
     </div>
   </section>
 </template>
+
+<style scoped>
+.now-playing-details { position: relative; }
+.lyrics-viewport:focus-visible { outline: 2px solid rgba(255, 255, 255, .65); outline-offset: -2px; }
+/* Float the action outside the lyric mask so it stays legible without moving the reader's lines. */
+.return-lyric { position: absolute; align-self: center; bottom: 0; padding: 6px 14px; border: 1px solid rgba(255, 255, 255, .3); border-radius: 20px; background: #303033; color: #fff; font-size: 13px; }
+.return-lyric:hover { background: #424247; }
+</style>

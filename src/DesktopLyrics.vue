@@ -11,11 +11,22 @@ import {
   type PlaybackPoll,
   type PlaybackSnapshot,
   type PlayerAction,
+  type Preferences,
 } from '../shared/music'
+import { preferencesKey, readPreferences } from './preferences'
 import { api } from './store'
 
 const playback = shallowRef<PlaybackSnapshot>({ ...emptyPlayback(), queueVersion: '' })
 const lyrics = shallowRef<Lyrics>()
+const lyricState = ref<'idle' | 'pending' | 'loading' | 'error' | 'ready'>('idle')
+const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+const systemReducedMotion = ref(motionQuery.matches)
+const cachedPreferences = () => readPreferences({ getItem: key => localStorage.getItem(key) })
+const appReducedMotion = ref(cachedPreferences().reducedMotion)
+const reducedMotion = computed(() => systemReducedMotion.value || appReducedMotion.value)
+const scrollArea = ref<HTMLElement>()
+const copy = ref<HTMLElement>()
+const overflowing = ref(false)
 const clock = ref(Date.now())
 const locked = ref(false)
 const showTranslation = ref(false)
@@ -29,6 +40,10 @@ let toolbarHideTimer: number | undefined
 let unsubscribe: (() => void) | undefined
 let unsubscribeHover: (() => void) | undefined
 let lyricRequest = 0
+let loadingTimer: number | undefined
+let sizeObserver: ResizeObserver | undefined
+let preferencesRevision = 0
+let polling = false
 let playbackRevision = 0
 let resizeFrame = 0
 let resizeStart: { pointerId: number; screenX: number; screenY: number; width: number; height: number } | undefined
@@ -39,12 +54,49 @@ const songId = computed(() => song.value?.id)
 const activeIndex = computed(() => {
   const value = lyrics.value
   if (!value?.lines.length) return -1
-  return value.timed ? activeLineIndex(value.lines, position.value * 1000) : 0
+  // Preview the first line during an instrumental intro before its timestamp.
+  return value.timed ? Math.max(0, activeLineIndex(value.lines, position.value * 1000)) : 0
 })
 const currentLine = computed(() => activeIndex.value >= 0 ? lyrics.value?.lines[activeIndex.value] : undefined)
 const hasTranslation = computed(() => Boolean(lyrics.value?.lines.some(line => line.translation)))
 const advanceClock = computed(() => pageVisible.value && playback.value.playing && Boolean(song.value)
   && lyrics.value?.timed === true && playback.value.buffering !== true)
+const statusText = computed(() => {
+  switch (lyricState.value) {
+    case 'idle': return '尚未播放'
+    case 'loading': return '正在加载歌词…'
+    case 'error': return '歌词加载失败'
+    case 'ready': return lyrics.value?.lines.length ? '' : '暂无歌词'
+    default: return ''
+  }
+})
+
+function syncSystemMotion() {
+  systemReducedMotion.value = motionQuery.matches
+}
+
+function syncStoredMotion(event: StorageEvent) {
+  if (event.storageArea !== localStorage || (event.key !== preferencesKey && event.key !== null)) return
+  preferencesRevision++
+  appReducedMotion.value = cachedPreferences().reducedMotion
+}
+
+async function loadMotionPreference() {
+  // A new loopback origin can have no cache. A later edit in the main window takes precedence.
+  const revision = preferencesRevision
+  try {
+    if (localStorage.getItem(preferencesKey) !== null) return
+  } catch { /* The preferences endpoint also works with browser storage disabled. */ }
+  try {
+    const { preferences } = await api<{ preferences: Preferences | null }>('preferences')
+    if (preferences && revision === preferencesRevision) appReducedMotion.value = preferences.reducedMotion
+  } catch { /* Continue with the cached or system preference while offline. */ }
+}
+
+function measureScrollArea() {
+  const area = scrollArea.value
+  overflowing.value = Boolean(area && area.scrollHeight > area.clientHeight)
+}
 
 function applyState(state: DesktopLyricsState) {
   locked.value = state.locked
@@ -100,7 +152,9 @@ function startClock() {
 }
 
 async function pollPlayback() {
-  if (controlBusy.value) return
+  // A slow poll must not return an older song after the next poll has already selected a new one.
+  if (controlBusy.value || polling) return
+  polling = true
   const revision = playbackRevision
   const version = playback.value.queueVersion
   try {
@@ -112,27 +166,36 @@ async function pollPlayback() {
     playback.value = { ...next, queue: next.queue ?? (sameQueue ? playback.value.queue : []) }
     syncClock()
   } catch { /* Keep the last valid playback state while the local service reconnects. */ }
+  finally { polling = false }
 }
 
 async function loadLyrics(id: string | undefined) {
   const request = ++lyricRequest
-  lyrics.value = undefined
-  if (!id) return
+  window.clearTimeout(loadingTimer)
+  const cached = id ? lyricCache.get(id) : undefined
+  lyrics.value = cached
+  lyricState.value = !id ? 'idle' : cached ? 'ready' : 'pending'
+  if (!id || cached) return
+  // Skip a loading flash for fast responses. Only the current track may change the message or cache.
+  loadingTimer = window.setTimeout(() => {
+    if (request === lyricRequest) lyricState.value = 'loading'
+  }, 1000)
   try {
-    let value = lyricCache.get(id)
-    if (!value) {
-      value = await api<Lyrics>(`lyrics?id=${encodeURIComponent(id)}`)
-      lyricCache.set(id, value)
-      if (lyricCache.size > 48) {
-        const oldest = lyricCache.keys().next().value
-        if (oldest !== undefined) lyricCache.delete(oldest)
-      }
+    const value = await api<Lyrics>(`lyrics?id=${encodeURIComponent(id)}`)
+    if (request !== lyricRequest) return
+    lyricCache.set(id, value)
+    if (lyricCache.size > 48) {
+      const oldest = lyricCache.keys().next().value
+      if (oldest !== undefined) lyricCache.delete(oldest)
     }
-    if (request === lyricRequest) {
-      lyrics.value = value
-      syncClock()
-    }
-  } catch { /* Desktop lyrics stay transparent when lyrics are unavailable. */ }
+    lyrics.value = value
+    lyricState.value = 'ready'
+    syncClock()
+  } catch {
+    if (request === lyricRequest) lyricState.value = 'error'
+  } finally {
+    if (request === lyricRequest) window.clearTimeout(loadingTimer)
+  }
 }
 
 async function control(action: PlayerAction) {
@@ -210,8 +273,18 @@ function endResize(event: PointerEvent) {
 
 watch(songId, id => { void loadLyrics(id) }, { immediate: true })
 watch(advanceClock, startClock, { immediate: true })
+watch([currentLine, showTranslation, reducedMotion], () => {
+  // Each new line starts at the top even if the listener scrolled to the end of the previous translation.
+  if (scrollArea.value) scrollArea.value.scrollTop = 0
+}, { flush: 'post' })
 
 onMounted(async () => {
+  motionQuery.addEventListener('change', syncSystemMotion)
+  window.addEventListener('storage', syncStoredMotion)
+  void loadMotionPreference()
+  sizeObserver = new ResizeObserver(measureScrollArea)
+  if (scrollArea.value) sizeObserver.observe(scrollArea.value)
+  if (copy.value) sizeObserver.observe(copy.value)
   const desktop = window.desktopLyrics
   if (desktop) {
     unsubscribe = desktop.onStateChanged(applyState)
@@ -230,6 +303,12 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  lyricRequest++
+  preferencesRevision++
+  window.clearTimeout(loadingTimer)
+  window.removeEventListener('storage', syncStoredMotion)
+  motionQuery.removeEventListener('change', syncSystemMotion)
+  sizeObserver?.disconnect()
   unsubscribe?.()
   unsubscribeHover?.()
   clearToolbarHideTimer()
@@ -255,11 +334,18 @@ onBeforeUnmount(() => {
     <button v-else-if="toolbarVisible" class="desktop-lyrics-unlock" type="button" aria-label="解锁位置" title="解锁位置" @click="toggleLock"><Unlock :size="18" /></button>
 
     <div class="desktop-lyrics-stage" :class="{ draggable: !locked }">
-      <div class="desktop-lyrics-copy">
-        <!-- Keep the empty state visible while lyrics load or no song is selected. -->
-        <DesktopLyricLine v-if="currentLine" :text="currentLine.text" />
-        <DesktopLyricLine v-else text="暂无歌词" />
-        <DesktopLyricLine v-if="showTranslation && currentLine?.translation" :text="currentLine.translation" translation />
+      <div ref="scrollArea" class="desktop-lyrics-scroll" :class="{ wrapped: reducedMotion, scrollable: reducedMotion && overflowing && !locked }"
+        :tabindex="reducedMotion && overflowing && !locked ? 0 : undefined" role="region" aria-label="桌面歌词">
+        <div ref="copy" class="desktop-lyrics-copy">
+          <template v-if="currentLine">
+            <DesktopLyricLine :text="currentLine.text" :reduced-motion="reducedMotion" />
+            <DesktopLyricLine v-if="showTranslation && currentLine.translation" :text="currentLine.translation" :reduced-motion="reducedMotion" translation />
+          </template>
+          <div v-else class="desktop-lyrics-status" role="status">
+            <span>{{ statusText }}</span>
+            <button v-if="lyricState === 'error' && !locked" type="button" class="desktop-lyrics-retry" @click="loadLyrics(songId)">重试</button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -341,6 +427,7 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: 44px 0 28px;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   box-sizing: border-box;
   min-height: 0;
@@ -351,12 +438,54 @@ onBeforeUnmount(() => {
   -webkit-app-region: drag;
 }
 
+.desktop-lyrics-scroll {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Constrain only wrapped text. The side gutters and short lyrics remain native drag targets. */
+.desktop-lyrics-scroll.wrapped {
+  max-height: 100%;
+  overflow: hidden;
+}
+
+.desktop-lyrics-scroll.scrollable {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  -webkit-app-region: no-drag;
+}
+
 .desktop-lyrics-copy {
   width: 100%;
   min-width: 0;
   max-width: 100%;
   font-size: clamp(18px, min(6.5vw, 14vh), 44px);
   text-align: center;
+}
+
+.desktop-lyrics-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-weight: 650;
+  line-height: 1.25;
+  text-shadow: 0 1px 3px #000, 0 0 2px #000;
+  -webkit-text-stroke: 1px #000;
+  paint-order: stroke fill;
+}
+
+.desktop-lyrics-retry {
+  border: 1px solid rgba(255, 255, 255, .65);
+  border-radius: 12px;
+  padding: 2px 9px;
+  color: white;
+  background: rgba(0, 0, 0, .65);
+  font-size: 14px;
+  cursor: pointer;
+  -webkit-text-stroke: 0;
+  -webkit-app-region: no-drag;
 }
 
 .desktop-lyrics-resize {
@@ -387,6 +516,7 @@ onBeforeUnmount(() => {
 }
 
 .desktop-lyrics.locked .desktop-lyrics-stage {
+  pointer-events: none;
   -webkit-app-region: no-drag;
 }
 </style>

@@ -2,10 +2,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Song } from '../shared/music'
 import CoverArt from './CoverArt.vue'
+import { useScrollFollow } from './scroll-follow'
 
 const props = defineProps<{ queue: Song[]; currentIndex: number; reducedMotion: boolean }>()
 const emit = defineEmits<{ select: [index: number, track: Song] }>()
 const list = ref<HTMLOListElement>()
+const { following, browse, onWheel, onTouchStart, onTouchMove, onScrollKey } = useScrollFollow(list)
 const rowHeight = 42
 const overscan = 3
 const first = ref(0)
@@ -40,7 +42,7 @@ function onScroll() {
 function centerCurrent(animate = false) {
   const element = list.value
   if (!element) return
-  if (props.currentIndex >= 0) {
+  if (following.value && props.currentIndex >= 0) {
     const top = (props.currentIndex + 0.5) * rowHeight - element.clientHeight / 2
     // Jump across distant ranges so a large selection change does not render each row in between.
     const smooth = animate && !props.reducedMotion && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -50,7 +52,16 @@ function centerCurrent(animate = false) {
   updateRange()
 }
 
-async function continueTab(event: KeyboardEvent) {
+async function resumeFollowing() {
+  following.value = true
+  centerCurrent()
+  await nextTick()
+  // The return button disappears; keep keyboard focus on the newly rendered current row.
+  list.value?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus({ preventScroll: true })
+}
+
+async function onKey(event: KeyboardEvent) {
+  onScrollKey(event)
   const element = list.value
   if (!element || event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return
   const step = event.shiftKey ? -1 : 1
@@ -61,13 +72,15 @@ async function continueTab(event: KeyboardEvent) {
       : Math.floor(element.scrollTop / rowHeight)
   } else if (event.target instanceof HTMLButtonElement) {
     target = Number(event.target.dataset.queueIndex) + step
-    if (target >= first.value && target < last.value) return
   } else return
   if (target < 0 || target >= props.queue.length) return
+  const top = target * rowHeight
+  // Tabbing within the visible rows keeps following until focus needs to scroll the queue.
+  if (top < element.scrollTop || top + rowHeight > element.scrollTop + element.clientHeight) browse(step)
+  if (event.target !== element && target >= first.value && target < last.value) return
 
   // Render the next row before moving focus past a virtual window boundary.
   event.preventDefault()
-  const top = target * rowHeight
   element.scrollTop = step > 0 ? Math.max(element.scrollTop, top + rowHeight - element.clientHeight) : Math.min(element.scrollTop, top)
   updateRange()
   await nextTick()
@@ -90,7 +103,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <ol ref="list" tabindex="-1" :style="{ '--queue-row-height': rowHeight + 'px' }" @scroll.passive="onScroll" @keydown="continueTab">
+  <button v-if="!following && currentIndex >= 0" type="button" class="return-track" @click="resumeFollowing">定位当前歌曲</button>
+  <ol ref="list" tabindex="-1" :style="{ '--queue-row-height': rowHeight + 'px' }" @scroll.passive="onScroll" @keydown="onKey"
+    @wheel.passive="onWheel" @touchstart.passive="onTouchStart" @touchmove.passive="onTouchMove">
     <li v-if="first" role="presentation" aria-hidden="true" :style="{ height: first * rowHeight + 'px' }"></li>
     <li v-for="(track, offset) in visibleTracks" :key="track.id + '-' + (first + offset)" :class="{ current: first + offset === currentIndex }"
       :aria-posinset="first + offset + 1" :aria-setsize="queue.length">
@@ -104,3 +119,9 @@ onBeforeUnmount(() => {
     <li v-if="trailingRows" role="presentation" aria-hidden="true" :style="{ height: trailingRows * rowHeight + 'px' }"></li>
   </ol>
 </template>
+
+<style scoped>
+/* Use the spare end of the existing queue header without changing the virtual list's height. */
+.return-track { position: absolute; inset-inline-end: 13px; top: 10px; padding: 3px 8px; border: 0; border-radius: var(--radius-icon); background: var(--brand-soft); color: var(--brand-ink, var(--brand)); font-size: 13px; }
+.return-track:hover { background: var(--hover); }
+</style>

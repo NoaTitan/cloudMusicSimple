@@ -55,12 +55,21 @@ function outside(event: PointerEvent) {
 
 async function toggleQueue(event: MouseEvent) {
   queueOpen.value = !queueOpen.value
-  // Keyboard activation should land on a track inside the newly mounted queue.
+  // Wait for the virtual list to mount its current track before moving keyboard focus.
   if (!queueOpen.value || event.detail !== 0) return
   await nextTick()
   const panel = queuePanel.value
-  const row = panel?.querySelector<HTMLButtonElement>('[aria-current="true"]') ?? panel?.querySelector('button')
-  row?.focus({ preventScroll: true })
+  const target = panel?.querySelector<HTMLButtonElement>('[aria-current="true"]') ?? panel
+  target?.focus({ preventScroll: true })
+}
+
+function closeQueueOnEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !queueOpen.value) return
+  // Capture Escape before the playback page handles it, even if focus has left the queue.
+  event.preventDefault()
+  event.stopPropagation()
+  queueOpen.value = false
+  queueButton.value?.focus({ preventScroll: true })
 }
 
 function selectTrack(index: number, track: Song) {
@@ -78,6 +87,7 @@ async function toggleDesktopLyrics() {
 
 onMounted(() => {
   document.addEventListener('pointerdown', outside)
+  window.addEventListener('keydown', closeQueueOnEscape, true)
   const desktop = window.desktopLyrics
   if (!desktop) return
   unsubscribeDesktopLyrics = desktop.onStateChanged(state => { desktopLyricsOpen.value = state.open })
@@ -85,12 +95,13 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', outside)
+  window.removeEventListener('keydown', closeQueueOnEscape, true)
   unsubscribeDesktopLyrics?.()
 })
 </script>
 
 <template>
-  <div v-if="queueOpen" ref="queuePanel" class="queue-panel glass" role="region" aria-label="播放队列" @keydown.esc.stop="queueOpen = false; queueButton?.focus()">
+  <div v-if="queueOpen" id="playback-queue" ref="queuePanel" class="queue-panel glass" role="region" aria-label="播放队列" tabindex="-1">
     <div class="queue-title"><strong>播放队列 <small>{{ store.playback.queue.length }} 首</small></strong></div>
     <p v-if="!store.playback.queue.length" class="queue-empty">播放歌曲或把它加入队列</p>
     <PlaybackQueue v-else :queue="store.playback.queue" :current-index="store.playback.index" :reduced-motion="store.preferences.reducedMotion" @select="selectTrack" />
@@ -130,7 +141,7 @@ onBeforeUnmount(() => {
         <button v-if="displayedSong && store.authenticated" class="icon-button like-button" :aria-pressed="liked" :aria-label="(liked ? '取消喜欢 ' : '喜欢 ') + displayedSong.title" @click="store.setLiked(displayedSong.id, !liked)"><Heart :size="18" :fill="liked ? 'currentColor' : 'none'" /></button>
         <button v-if="canUseDesktopLyrics" class="icon-button desktop-lyrics-button" :aria-pressed="desktopLyricsOpen" :aria-label="desktopLyricsOpen ? '关闭桌面歌词' : '开启桌面歌词'" :title="desktopLyricsOpen ? '关闭桌面歌词' : '开启桌面歌词'" @click="toggleDesktopLyrics"><Captions :size="18" /></button>
         <button class="icon-button mode-button" :aria-label="`播放模式：${modeLabel}`" :title="`播放模式：${modeLabel}`" @click="cyclePlayMode"><Repeat1 v-if="store.playback.mode === 'repeat-one'" :size="18" /><Shuffle v-else-if="store.playback.mode === 'shuffle'" :size="18" /><Repeat v-else :size="18" /></button>
-        <button ref="queueButton" class="icon-button queue-button" :aria-pressed="queueOpen" aria-label="播放队列" @click="toggleQueue"><ListMusic :size="18" /></button>
+        <button ref="queueButton" class="icon-button queue-button" :aria-pressed="queueOpen" :aria-controls="queueOpen ? 'playback-queue' : undefined" aria-label="播放队列" @click="toggleQueue"><ListMusic :size="18" /></button>
       </div>
     </footer>
   </div>

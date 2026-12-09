@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-const props = defineProps<{ text: string; translation?: boolean }>()
+const props = defineProps<{ text: string; translation?: boolean; reducedMotion: boolean }>()
 const viewport = ref<HTMLElement>()
 const primary = ref<HTMLElement>()
 const overflowing = ref(false)
@@ -12,6 +12,11 @@ function measure() {
   const container = viewport.value
   const text = primary.value
   if (!container || !text) return
+  // The static layout uses one wrapping copy even when this line previously needed a marquee.
+  if (props.reducedMotion) {
+    overflowing.value = false
+    return
+  }
   const width = text.scrollWidth
   overflowing.value = width > container.clientWidth + 1
   // Keep a steady reading speed while allowing longer lines more time to cross the window.
@@ -29,7 +34,7 @@ onMounted(() => {
   scheduleMeasure()
 })
 
-watch(() => props.text, scheduleMeasure)
+watch([() => props.text, () => props.reducedMotion], scheduleMeasure)
 onBeforeUnmount(() => observer?.disconnect())
 </script>
 
@@ -37,12 +42,12 @@ onBeforeUnmount(() => observer?.disconnect())
   <p
     ref="viewport"
     class="desktop-lyric-line"
-    :class="[{ translation, overflowing }]"
+    :class="{ translation, overflowing: overflowing && !reducedMotion, wrapped: reducedMotion }"
     :style="{ '--marquee-duration': `${duration}s` }"
   >
     <span class="desktop-lyric-line-track">
       <span ref="primary" class="desktop-lyric-line-text">{{ text }}</span>
-      <span v-if="overflowing" class="desktop-lyric-line-text" aria-hidden="true">{{ text }}</span>
+      <span v-if="overflowing && !reducedMotion" class="desktop-lyric-line-text" aria-hidden="true">{{ text }}</span>
     </span>
   </p>
 </template>
@@ -84,6 +89,17 @@ onBeforeUnmount(() => observer?.disconnect())
   justify-content: flex-start;
   animation: desktop-lyric-marquee var(--marquee-duration) linear infinite;
   will-change: transform;
+}
+
+/* Let both languages break long words and URLs within the actual window width. */
+.desktop-lyric-line.wrapped {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.desktop-lyric-line.wrapped .desktop-lyric-line-track,
+.desktop-lyric-line.wrapped .desktop-lyric-line-text {
+  display: block;
 }
 
 @keyframes desktop-lyric-marquee {

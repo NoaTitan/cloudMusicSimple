@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Disc3, Heart, ListMusic, Play, RotateCcw, Search, Waves } from 'lucide-vue-next'
+import { Disc3, Heart, ListMusic, Play, RotateCcw, Search } from 'lucide-vue-next'
 import CoverArt from './CoverArt.vue'
 import TrackList from './TrackList.vue'
 import { ApiError, useMusic } from './store'
@@ -9,6 +9,8 @@ import type { PlaylistDetail, TrackList as Tracks } from '../shared/music'
 
 const route = useRoute()
 const store = useMusic()
+// The shell owns the account panel and can reuse a QR code from any music page.
+const emit = defineEmits<{ requestLogin: [] }>()
 const page = computed(() => String(route.name))
 const query = computed(() => typeof route.query.q === 'string' ? route.query.q.trim().slice(0, 100) : '')
 const target = computed(() => {
@@ -69,9 +71,7 @@ function playAll() {
       <div class="hero">
         <div class="hero-art"></div>
         <div class="hero-content">
-          <span class="hero-label"><Waves :size="16" /> 每日歌单</span>
-          <h1>每日推荐歌曲</h1>
-          <p>来自网易云音乐的当日个性化推荐</p>
+          <h1>每日推荐</h1>
           <button class="primary-button" :disabled="!canPlay || store.playerBusy" @click="playAll"><Play :size="16" fill="currentColor" />播放全部</button>
         </div>
       </div>
@@ -88,16 +88,19 @@ function playAll() {
       </div>
     </div>
 
-    <section class="song-section" aria-label="曲目列表">
+    <section class="song-section" :class="{ 'daily-tracks': page === 'daily' }" aria-label="曲目列表">
       <div class="section-header">
-        <div>{{ page === 'daily' ? '今日曲目' : page === 'search' ? '搜索结果' : '歌曲' }} <small v-if="data && store.authenticated">{{ count }} 首</small></div>
+        <div class="section-title">{{ page === 'daily' ? '今日曲目' : page === 'search' ? '搜索结果' : '歌曲' }} <small v-if="data && store.authenticated">{{ count }} 首</small></div>
         <div class="section-actions">
           <small v-if="loading && data" role="status">正在刷新…</small>
           <button v-if="page !== 'daily' && canPlay" class="secondary-button glass" :disabled="store.playerBusy" @click="playAll"><Play :size="15" />播放全部</button>
           <button v-if="target && store.authenticated" class="icon-button refresh-button glass" :aria-label="page === 'daily' ? '刷新今日曲目' : '刷新曲目'" :disabled="loading" @click="load(true)"><RotateCcw :size="17" /></button>
         </div>
       </div>
-      <div v-if="store.needsAuthorization" class="empty-state glass"><Disc3 :size="25" /><strong>等待网易云授权</strong><span>在右上角打开账号面板，扫码后读取音乐</span></div>
+      <div v-if="store.needsAuthorization" class="empty-state glass">
+        <Disc3 :size="25" /><strong>等待网易云授权</strong>
+        <button class="secondary-button" type="button" @click="emit('requestLogin')">扫码登录</button>
+      </div>
       <div v-else-if="loading && !data" class="empty-state glass" role="status"><span class="spinner"></span><span>正在加载曲目…</span></div>
       <div v-else-if="failure && !data" class="empty-state glass" role="alert"><strong>{{ failure }}</strong><button class="secondary-button" @click="load(true)">重试</button></div>
       <template v-else>

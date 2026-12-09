@@ -34,6 +34,8 @@ mac:
   extraResources:
     - from: .local/mpv-macos/mpv.app
       to: mpv/mpv.app
+    - from: .local/mac-window/window-toolbar.node
+      to: native/window-toolbar.node
 nsis:
   artifactName: CloudMusic Simple Setup.exe
   oneClick: false

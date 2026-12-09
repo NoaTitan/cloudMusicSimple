@@ -50,7 +50,7 @@ npm run package        # 生成 Windows 安装包 release/CloudMusic Simple Setu
 
 ### Apple Silicon Mac
 
-在 macOS 15 或更高版本安装 Node.js 22.18+ 后执行：
+在 macOS 15 或更高版本安装 Node.js 22.18+ 和 Xcode Command Line Tools 后执行。桌面构建会用系统编译器生成 Mac 原生工具栏模块。
 
 ```sh
 npm ci
