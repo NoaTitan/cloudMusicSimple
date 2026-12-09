@@ -1,7 +1,7 @@
 {
   "name": "cloud-music-simple",
-  "version": "1.4.0",
-  "description": "本地运行的 Vue 3 音乐播放器",
+  "version": "1.5.0",
+  "description": "第三方网易云音乐播放器",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "node server/start.mjs",
