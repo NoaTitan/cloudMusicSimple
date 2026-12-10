@@ -270,10 +270,12 @@ img { display: block; max-width: 100%; }
 .secondary-button.glass:not(:disabled):hover, .icon-button.glass:not(:disabled):hover { background-color: var(--hover); }
 /* A flush refresh control shares the list edge and cannot cast an outward shadow. */
 .refresh-button.glass { box-shadow: inset 0 0 0 .5px var(--line); }
-/* These surfaces meet the scroll clip; a hairline separates them from the wallpaper. */
+/* Track lists are the largest glass surface; skip backdrop-filter to keep long scrolls cheap. */
 .track-table.glass, .empty-state.glass {
   border: .5px solid var(--line);
   box-shadow: none;
+  background: rgba(255, 255, 255, .78);
+  backdrop-filter: none;
 }
 .track-table { position: relative; border-radius: var(--radius-card); overflow: hidden; }
 .track-row { display: grid; grid-template-columns: 49px minmax(170px, 1.6fr) minmax(70px, 1fr) 62px 111px; align-items: center; height: 66px; padding: 0 14px 0 6px; gap: 9px; font-size: 14px; color: var(--muted); border-bottom: 1px solid var(--row-line); }
@@ -321,7 +323,7 @@ img { display: block; max-width: 100%; }
 
 .now-playing-route { position: relative; isolation: isolate; background: radial-gradient(900px 620px at 18% 12%, rgba(151, 92, 62, .32), transparent 70%), #2a1b16; }
 .now-playing-route::before, .now-playing-route::after { content: ''; position: absolute; inset: 0; pointer-events: none; }
-.now-playing-route::before { z-index: 0; inset: -8%; background-image: var(--cover-image); background-size: cover; background-position: center; filter: blur(72px) saturate(1.25) brightness(.52); transform: scale(1.12); opacity: .8; }
+.now-playing-route::before { z-index: 0; inset: -4%; background-image: var(--cover-image); background-size: cover; background-position: center; filter: blur(40px) saturate(1.2) brightness(.52); transform: scale(1.06); opacity: .8; }
 .now-playing-route::after { z-index: 0; background: linear-gradient(180deg, rgba(22, 13, 10, .18) 0%, rgba(22, 13, 10, .58) 100%), radial-gradient(900px 620px at 15% 20%, rgba(255, 255, 255, .08), transparent 70%); }
 .now-playing-route .main-shell { z-index: 1; top: 0; left: 0; right: 0; bottom: var(--workspace-bottom); }
 .now-playing-route.desktop-shell .main-shell { top: var(--titlebar-height); }

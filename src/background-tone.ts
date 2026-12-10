@@ -202,8 +202,9 @@ export function applySurfaceTones(shell: HTMLElement, image: ToneImage | null, v
     const bounds = accountText ? labelBounds(element) : element.getBoundingClientRect()
     if (!bounds.width || !bounds.height) continue
     const fill = accountText || element.classList.contains('glass') ? glassFill : 0
-    const columns = clamp(Math.round(bounds.width / 28), 1, 14)
-    const rows = clamp(Math.round(bounds.height / 28), 1, 10)
+    // Coarser cells keep contrast decisions while cutting layout work on large glass panels.
+    const columns = clamp(Math.round(bounds.width / 36), 1, 10)
+    const rows = clamp(Math.round(bounds.height / 36), 1, 8)
     const cellWidth = bounds.width / columns
     const cellHeight = bounds.height / rows
     const luminances: number[] = []

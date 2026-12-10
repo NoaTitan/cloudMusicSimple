@@ -7,6 +7,7 @@ import PlayerBar from './PlayerBar.vue'
 import SidebarPlaylists from './SidebarPlaylists.vue'
 import TitleBar from './TitleBar.vue'
 import type { DesktopWindowState } from './desktop-window'
+import { coverBackdrop } from './artwork-url'
 import { useMusic } from './store'
 import { accountTextSurfaces, applySurfaceTones, clearSurfaceTones, loadToneImage, mutationAffectsTones, type ToneImage } from './background-tone'
 
@@ -32,11 +33,13 @@ const label = computed(() => store.session.profile?.name ?? '网易云账号')
 const immersive = computed(() => route.name === 'now-playing')
 const shellStyle = computed(() => {
   const cover = store.pendingSong ?? store.playback.song
+  // Blur the downscaled CDN variant; the now-playing art element keeps the full-resolution URL.
+  const backdrop = immersive.value && cover?.artwork?.url ? coverBackdrop(cover.artwork.url) : ''
   return {
     '--window-radius': macWindowState.value ? `${macWindowState.value.windowCornerRadius}px` : undefined,
     '--app-background': immersive.value ? 'none' : store.background ? `url("${store.background}") center / cover no-repeat` : 'none',
     '--app-veil': immersive.value ? 'none' : store.background && veil.value > 0 ? `linear-gradient(rgba(255, 255, 255, ${veil.value}), rgba(255, 255, 255, ${veil.value}))` : 'none',
-    '--cover-image': immersive.value && cover?.artwork?.url ? `url("${cover.artwork.url}")` : 'none',
+    '--cover-image': backdrop ? `url("${backdrop}")` : 'none',
   }
 })
 const clock = ref(Date.now())
@@ -147,6 +150,7 @@ let toneUrl = ''
 let toneRequest: Promise<ToneImage | null> | undefined
 let toneScope: 'wallpaper' | 'account' | undefined
 let toneFrame = 0
+let toneResizeTimer = 0
 let toneObserver: MutationObserver | undefined
 
 function scheduleTone() {
@@ -154,13 +158,22 @@ function scheduleTone() {
   toneFrame = requestAnimationFrame(() => { toneFrame = 0; applyTone() })
 }
 
+/** Resize storms do not need a tone pass on every frame. */
+function scheduleToneResize() {
+  window.clearTimeout(toneResizeTimer)
+  toneResizeTimer = window.setTimeout(scheduleTone, 120)
+}
+
+function tonesNeeded() {
+  return !immersive.value && !store.preferences.performanceMode && glassSupported
+}
+
 function syncToneObserver() {
   if (!shell.value) return
-  if (store.preferences.performanceMode) {
+  // Without a wallpaper the observer only tracked account-panel mounts; that path is watched directly.
+  if (!tonesNeeded() || !store.background) {
     toneObserver?.disconnect()
     toneObserver = undefined
-    if (toneScope) clearSurfaceTones(shell.value)
-    toneScope = undefined
     return
   }
   if (toneObserver) return
@@ -173,8 +186,12 @@ function syncToneObserver() {
 function applyTone() {
   const element = shell.value
   if (!element) return
-  const enabled = !immersive.value && !store.preferences.performanceMode && glassSupported
+  const enabled = tonesNeeded()
   const url = enabled ? store.background : ''
+  if (!enabled && toneScope) {
+    clearSurfaceTones(element)
+    toneScope = undefined
+  }
   if (toneUrl !== url) {
     toneUrl = url
     toneImage = null
@@ -198,7 +215,7 @@ function applyTone() {
 }
 
 function updateScrolledBackdrop() {
-  // Only an open panel above the daily hero needs to recheck tones while scrolling.
+  // Main list scroll skips tone work; only an open panel above the daily hero needs a recheck.
   if (accountOpen.value && route.name === 'daily') scheduleTone()
 }
 
@@ -208,7 +225,8 @@ function updateResizedSidebar(event: TransitionEvent) {
 }
 
 watch([() => store.background, () => store.preferences.backgroundVeil, () => store.preferences.performanceMode, () => store.preferences.sidebarCollapsed], scheduleTone)
-watch(() => store.preferences.performanceMode, syncToneObserver)
+watch([() => store.background, () => store.preferences.performanceMode, immersive], syncToneObserver)
+watch(accountOpen, scheduleTone)
 watch(() => route.fullPath, scheduleTone)
 
 onMounted(() => {
@@ -220,7 +238,7 @@ onMounted(() => {
   void store.loadPreferences()
   void store.loadBackground()
   syncToneObserver()
-  window.addEventListener('resize', scheduleTone)
+  window.addEventListener('resize', scheduleToneResize)
   scheduleTone()
   void store.refreshSession()
   document.addEventListener('visibilitychange', syncVisibility)
@@ -233,7 +251,8 @@ onBeforeUnmount(() => {
   unsubscribeWindowState?.()
   toneObserver?.disconnect()
   toneRequest = undefined
-  window.removeEventListener('resize', scheduleTone)
+  window.removeEventListener('resize', scheduleToneResize)
+  window.clearTimeout(toneResizeTimer)
   cancelAnimationFrame(toneFrame)
   window.clearInterval(playbackTicker)
   window.clearInterval(progressTicker)

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { PlaybackPoll, PlaybackSnapshot, PlayerAction, PlayMode, Song } from '../shared/music.ts'
-import { emptyPlayback } from '../shared/music.ts'
+import { emptyPlayback, maxQueueLength } from '../shared/music.ts'
 import { Mpv, type MpvEvent } from './mpv.ts'
-import { playableTracks, PlayOrder, startIndex } from './player.ts'
+import { playableTracks, PlayOrder, ServiceError, startIndex } from './player.ts'
 
 export interface SoundSource {
   url: string
@@ -23,16 +23,19 @@ export class NetworkPlayer {
   private resolveSource: (id: string) => Promise<SoundSource>
   private mpv: PlayerTransport
   private order: PlayOrder
+  private readonly queueLimit: number
 
   constructor(
     resolveSource: (id: string) => Promise<SoundSource>,
     createMpv: (event: (event: MpvEvent) => void) => PlayerTransport = event => new Mpv(event),
     mode: PlayMode = 'loop',
+    queueLimit = maxQueueLength,
   ) {
     this.resolveSource = resolveSource
     this.mpv = createMpv(event => this.onEvent(event))
     this.order = new PlayOrder(mode)
     this.state.mode = mode
+    this.queueLimit = Math.max(1, queueLimit)
   }
 
   setPlayMode(mode: PlayMode) {
@@ -137,17 +140,23 @@ export class NetworkPlayer {
       switch (action.type) {
         case 'play':
         case 'play-all': {
-          const queue = playableTracks(action.ids, catalog)
+          // Replace the queue; keep only the capped prefix so one huge playlist cannot pin the catalog.
+          const queue = playableTracks(action.ids, catalog).slice(0, this.queueLimit)
+          const start = action.start && !queue.some(song => song.id === action.start)
+            ? undefined
+            : action.start
           this.order.reset(queue.length)
-          await this.play(queue, startIndex(queue, action.start))
+          await this.play(queue, startIndex(queue, start))
           break
         }
         case 'enqueue': {
           const added = playableTracks(action.ids, catalog)
-          if (added.length) {
-            this.apply({ queue: [...this.state.queue, ...added], queueVersion: randomUUID() })
-            this.order.append(added.length)
+          if (!added.length) break
+          if (this.state.queue.length + added.length > this.queueLimit) {
+            throw new ServiceError(413, 'QUEUE_FULL', `播放队列最多 ${this.queueLimit} 首，请先清空或更换列表`)
           }
+          this.apply({ queue: [...this.state.queue, ...added], queueVersion: randomUUID() })
+          this.order.append(added.length)
           break
         }
         case 'select': {

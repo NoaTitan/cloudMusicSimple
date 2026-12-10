@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { PlaybackBridge } from '../electron/playback-bridge.ts'
+import { PlaybackBridge, playbackPollFor } from '../electron/playback-bridge.ts'
 import { emptyPlayback, type PlaybackPoll, type PlaybackSnapshot, type Song } from '../shared/music.ts'
 
 const song: Song = {
@@ -37,7 +37,7 @@ function scheduler() {
 test('two visible subscribers share one playback sample per timer tick', async () => {
   const clock = scheduler()
   const requested: Array<string | null> = []
-  const sent: Array<[number, PlaybackSnapshot]> = []
+  const sent: Array<[number, PlaybackPoll]> = []
   let position = 0
   const bridge = new PlaybackBridge({
     scheduler: clock,
@@ -127,4 +127,43 @@ test('shared samples reuse queue and song objects when only playback changes', a
   assert.equal(merged.queue, previous.queue)
   assert.equal(merged.song, previous.song)
   assert.equal(merged.position, 2)
+})
+
+test('playbackPollFor omits queue only when the subscriber already holds the version', () => {
+  const full = snapshot()
+  assert.equal(playbackPollFor(full).queue, full.queue)
+  assert.equal(playbackPollFor(full, 'other').queue, full.queue)
+  assert.equal(playbackPollFor(full, full.queueVersion).queue, undefined)
+})
+
+test('visible ticks omit queue until the version changes', async () => {
+  const clock = scheduler()
+  const sent: PlaybackPoll[] = []
+  let version = 'queue-1'
+  let position = 0
+  const bridge = new PlaybackBridge({
+    scheduler: clock,
+    sample: async () => snapshot({
+      queueVersion: version,
+      queue: version === 'queue-1' ? [song] : [{ ...song, id: 'song-2' }],
+      song: version === 'queue-1' ? song : { ...song, id: 'song-2' },
+      sampledAt: ++position,
+      playing: true,
+      position,
+    }),
+    send: (_id, value) => sent.push(value),
+  })
+
+  await bridge.subscribe(1, true)
+  sent.length = 0
+  await clock.runNext()
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].queue, undefined)
+  assert.equal(sent[0].queueVersion, 'queue-1')
+
+  version = 'queue-2'
+  await clock.runNext()
+  assert.equal(sent.length, 2)
+  assert.deepEqual(sent[1].queue, [{ ...song, id: 'song-2' }])
+  assert.equal(sent[1].queueVersion, 'queue-2')
 })
