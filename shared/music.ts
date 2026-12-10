@@ -210,6 +210,9 @@ export type PlayerAction =
 
 export const maxBackgroundBytes = 8 * 1024 * 1024
 
+/** Hard cap for the live playback queue so enqueue cannot pin the catalog forever. */
+export const maxQueueLength = 2000
+
 export function playbackPosition(playback: Playback, now: number, pending = false) {
   if (pending) return 0
   const elapsed = playback.playing && playback.buffering !== true ? Math.max(0, now - playback.sampledAt) / 1000 : 0

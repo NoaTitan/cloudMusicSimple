@@ -2,6 +2,8 @@ import { emptyPlayback, mergePlaybackSnapshot, type PlaybackPoll, type PlaybackS
 
 interface Subscriber {
   visible: boolean
+  /** Last queueVersion delivered to this renderer; used to omit unchanged queues over IPC. */
+  queueVersion?: string
 }
 
 interface Scheduler {
@@ -11,13 +13,22 @@ interface Scheduler {
 
 interface PlaybackBridgeOptions {
   sample(queueVersion: string | null): Promise<PlaybackPoll>
-  send(subscriberId: number, snapshot: PlaybackSnapshot): void
+  send(subscriberId: number, snapshot: PlaybackPoll): void
   scheduler?: Scheduler
 }
 
 const defaultScheduler: Scheduler = {
   set: (callback, delay) => setInterval(callback, delay),
   clear: handle => clearInterval(handle as ReturnType<typeof setInterval>),
+}
+
+/** Drop the queue when this subscriber already holds the current version. */
+export function playbackPollFor(snapshot: PlaybackSnapshot, knownVersion?: string): PlaybackPoll {
+  if (knownVersion && knownVersion === snapshot.queueVersion) {
+    const { queue: _queue, ...status } = snapshot
+    return status
+  }
+  return snapshot
 }
 
 /** Owns the only playback timer in Electron and fans each sample out to visible windows. */
@@ -41,17 +52,22 @@ export class PlaybackBridge {
 
   async subscribe(id: number, visible = true) {
     const existing = this.subscribers.get(id)
-    this.subscribers.set(id, { visible: existing?.visible ?? visible })
     // A newly opened window always receives a complete snapshot, even before it reports visibility.
     if (!this.snapshot.queueVersion) await this.sample(true)
     else if (this.sampleTask) await this.sampleTask
+    // Mark the returned snapshot's version so the next tick can omit an unchanged queue.
+    this.subscribers.set(id, {
+      visible: existing?.visible ?? visible,
+      queueVersion: this.snapshot.queueVersion || undefined,
+    })
     this.syncTimer()
     return this.snapshot
   }
 
   setVisible(id: number, visible: boolean) {
     const wasVisible = this.hasVisibleSubscriber()
-    this.subscribers.set(id, { visible })
+    const existing = this.subscribers.get(id)
+    this.subscribers.set(id, { visible, queueVersion: existing?.queueVersion })
     const nowVisible = this.hasVisibleSubscriber()
     if (!wasVisible && nowVisible) void this.sample()
     this.syncTimer()
@@ -100,8 +116,13 @@ export class PlaybackBridge {
       const next = await this.options.sample(this.snapshot.queueVersion || null)
       if (this.closed) return
       this.snapshot = mergePlaybackSnapshot(this.snapshot, next)
+      // One lean payload per tick so visible subscribers share the same IPC object graph.
+      const lean = playbackPollFor(this.snapshot, this.snapshot.queueVersion)
       for (const [id, subscriber] of this.subscribers) {
-        if (subscriber.visible) this.options.send(id, this.snapshot)
+        if (!subscriber.visible) continue
+        const payload = subscriber.queueVersion === this.snapshot.queueVersion ? lean : this.snapshot
+        this.options.send(id, payload)
+        subscriber.queueVersion = this.snapshot.queueVersion
       }
       this.syncTimer()
     } catch {

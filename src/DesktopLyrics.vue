@@ -160,7 +160,7 @@ function startClock() {
   clockTimer = window.setInterval(syncClock, 250)
 }
 
-function applyPlaybackSnapshot(next: PlaybackSnapshot) {
+function applyPlaybackSnapshot(next: PlaybackPoll) {
   if (controlBusy.value || next.sampledAt < playback.value.sampledAt) return
   playback.value = mergePlaybackSnapshot(playback.value, next)
   syncClock()

@@ -20,7 +20,8 @@ const showTranslation = computed({
   set: value => store.setPreference('showTranslation', value),
 })
 const timed = computed(() => lyrics.value?.timed ?? false)
-const activeIndex = computed(() => timed.value ? activeLineIndex(lyricLines.value, store.position * 1000) : -1)
+// Only commit when the line changes so the 250ms playback clock does not rebind every row.
+const activeIndex = ref(-1)
 const loading = ref(false)
 const failure = ref('')
 const coverFailed = ref(false)
@@ -29,8 +30,8 @@ const list = ref<HTMLElement>()
 const { following, onWheel, onTouchStart, onTouchMove, onScrollKey } = useScrollFollow(viewport)
 const estimatedRowHeight = 30
 const overscan = 8
-const heights = ref<number[]>([])
-const offsets = ref<number[]>([0])
+const heights = shallowRef<number[]>([])
+const offsets = shallowRef<number[]>([0])
 const first = ref(0)
 const last = ref(0)
 const windowSize = ref({ width: window.innerWidth, height: window.innerHeight })
@@ -45,6 +46,7 @@ let viewportObserver: ResizeObserver | undefined
 let rangeFrame = 0
 let measureFrame = 0
 const pendingMeasurements = new Map<number, number>()
+let observedRows = new Set<Element>()
 
 async function load(force = false) {
   const id = ++request
@@ -73,6 +75,11 @@ function resumeFollowing() {
   following.value = true
   viewport.value?.focus({ preventScroll: true })
   scrollActive()
+}
+
+function syncActiveIndex() {
+  const next = timed.value ? activeLineIndex(lyricLines.value, store.position * 1000) : -1
+  if (activeIndex.value !== next) activeIndex.value = next
 }
 
 function rebuildOffsets() {
@@ -117,22 +124,37 @@ function scheduleRange() {
 }
 
 function syncObservedRows() {
-  rowObserver?.disconnect()
-  if (!list.value) return
-  for (const row of list.value.querySelectorAll<HTMLElement>('[data-lyric-index]')) rowObserver?.observe(row)
+  if (!rowObserver) return
+  if (!list.value) {
+    for (const row of observedRows) rowObserver.unobserve(row)
+    observedRows.clear()
+    return
+  }
+  // Diff against the previous window so sliding the virtual list does not reconnect every row.
+  const next = new Set<Element>()
+  for (const row of list.value.querySelectorAll<HTMLElement>('[data-lyric-index]')) {
+    next.add(row)
+    if (!observedRows.has(row)) rowObserver.observe(row)
+  }
+  for (const row of observedRows) {
+    if (!next.has(row)) rowObserver.unobserve(row)
+  }
+  observedRows = next
 }
 
 function applyMeasurements() {
   measureFrame = 0
   const affectsActive = [...pendingMeasurements.keys()].some(index => index <= activeIndex.value)
+  const next = heights.value.slice()
   let changed = false
   for (const [index, height] of pendingMeasurements) {
-    if (heights.value[index] === undefined || Math.abs(heights.value[index] - height) < .5) continue
-    heights.value[index] = height
+    if (next[index] === undefined || Math.abs(next[index] - height) < .5) continue
+    next[index] = height
     changed = true
   }
   pendingMeasurements.clear()
   if (!changed) return
+  heights.value = next
   rebuildOffsets()
   updateRange()
   if (affectsActive && following.value) scrollActive(true)
@@ -159,9 +181,11 @@ function invalidateTranslationHeights() {
   pendingMeasurements.clear()
   if (measureFrame) cancelAnimationFrame(measureFrame)
   measureFrame = 0
+  const next = heights.value.slice()
   for (let index = 0; index < lyricLines.value.length; index++) {
-    if (lyricLines.value[index].translation) heights.value[index] = estimatedRowHeight
+    if (lyricLines.value[index].translation) next[index] = estimatedRowHeight
   }
+  heights.value = next
   rebuildOffsets()
   void nextTick(() => {
     syncObservedRows()
@@ -205,6 +229,7 @@ watch(() => displayedSong.value?.id, () => {
   void load()
 }, { immediate: true })
 watch(coverUrl, () => { coverFailed.value = false })
+watch([timed, lyricLines, () => store.position], syncActiveIndex, { immediate: true })
 watch(activeIndex, () => { void nextTick(() => scrollActive()) })
 watch(visibleLines, syncObservedRows, { flush: 'post' })
 watch(viewport, element => {
@@ -243,6 +268,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', updateViewportMetrics)
   rowObserver?.disconnect()
   viewportObserver?.disconnect()
+  observedRows.clear()
   cancelAnimationFrame(rangeFrame)
   cancelAnimationFrame(measureFrame)
 })

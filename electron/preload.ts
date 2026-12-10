@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { DesktopLyricsState, PlaybackSnapshot } from '../shared/music'
+import type { DesktopLyricsState, PlaybackPoll, PlaybackSnapshot } from '../shared/music'
 import type { DesktopWindowState } from '../src/desktop-window'
 
 contextBridge.exposeInMainWorld('desktopWindow', {
@@ -18,8 +18,9 @@ contextBridge.exposeInMainWorld('desktopWindow', {
 contextBridge.exposeInMainWorld('desktopPlayback', {
   getSnapshot: () => ipcRenderer.invoke('desktop-playback:get-snapshot') as Promise<PlaybackSnapshot>,
   setVisible: (visible: boolean) => ipcRenderer.send('desktop-playback:set-visible', visible),
-  onPlaybackChanged: (listener: (snapshot: PlaybackSnapshot) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, snapshot: PlaybackSnapshot) => listener(snapshot)
+  // Steady-state ticks may omit queue when queueVersion is unchanged; merge on the renderer.
+  onPlaybackChanged: (listener: (snapshot: PlaybackPoll) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: PlaybackPoll) => listener(snapshot)
     ipcRenderer.on('desktop-playback:changed', handler)
     return () => ipcRenderer.removeListener('desktop-playback:changed', handler)
   },

@@ -153,8 +153,8 @@ function startHoverTracking() {
   const target = lyricsWindow
   if (!target || target.isDestroyed() || !target.isVisible() || target.isMinimized()) return
   updateHoverTracking()
-  // Native tracking covers transparent drag regions; unlocked windows can poll less often.
-  interactionTimer = setInterval(updateHoverTracking, settings.locked ? 40 : 150)
+  // Locked windows still need native cursor hits for the unlock strip; 100ms is enough without a 25Hz tax.
+  interactionTimer = setInterval(updateHoverTracking, settings.locked ? 100 : 150)
   interactionTimer.unref()
 }
 

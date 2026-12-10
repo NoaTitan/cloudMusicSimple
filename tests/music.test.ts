@@ -29,7 +29,7 @@ test('playback position interpolates only while playing and clamps to duration',
   assert.equal(playbackPosition(playback, 3500, true), 0)
 })
 
-function createPlayer(count = songs.length, mode?: PlayMode) {
+function createPlayer(count = songs.length, mode?: PlayMode, queueLimit?: number) {
   const catalog = new Map(songs.slice(0, count).map(song => [song.id, song]))
   let emit: (event: MpvEvent) => void = () => {}
   const mpv = {
@@ -45,6 +45,7 @@ function createPlayer(count = songs.length, mode?: PlayMode) {
     async () => ({ url: 'https://m701.music.126.net/fixture.mp3' }),
     event => { emit = event; return mpv },
     mode,
+    queueLimit,
   )
   return { player, catalog, emit: (event: MpvEvent) => emit(event) }
 }
@@ -559,6 +560,45 @@ test('a queue change during an mpv sample returns the new queue with its version
   const after = await sample
   assert.notEqual(after.queueVersion, before.queueVersion)
   assert.deepEqual(after.queue?.map(song => song.id), ids.slice(0, 2))
+})
+
+test('play-all truncates to the queue limit and enqueue refuses to grow past it', async () => {
+  const { player, catalog } = createPlayer(4, 'loop', 2)
+  const started = await player.act({ type: 'play-all', ids }, catalog, true)
+  assert.deepEqual(started.queue?.map(song => song.id), ids.slice(0, 2))
+  await assert.rejects(
+    player.act({ type: 'enqueue', ids: [ids[2]] }, catalog, false),
+    (error: unknown) => error instanceof ServiceError && error.code === 'QUEUE_FULL' && error.status === 413,
+  )
+  assert.deepEqual((await player.poll(null)).queue?.map(song => song.id), ids.slice(0, 2))
+})
+
+test('catalog pruning can drop IDs once they leave the active queue', async t => {
+  const items = Array.from({ length: 10 }, (_, index) => ({ id: index + 1, name: `曲目 ${index + 1}` }))
+  const community = communityFixture(t, name => {
+    assert.equal(name, 'recommend_songs')
+    return { data: { dailySongs: items } }
+  })
+  const internals = community as unknown as {
+    catalog: Map<string, Song>
+    catalogLimit: number
+    player: { queueIds(): string[] }
+    pruneCatalog(protectedIds?: Iterable<string>): void
+  }
+  let protectedIds = ['1', '2', '3']
+  t.mock.method(internals.player, 'queueIds', () => protectedIds)
+  await community.daily()
+  assert.equal(internals.catalog.size, 10)
+  // Lower the limit after the catalog is warm so pruning reflects the current queue pins.
+  internals.catalogLimit = 3
+  internals.pruneCatalog()
+  assert.deepEqual([...internals.catalog.keys()].sort((a, b) => Number(a) - Number(b)), ['1', '2', '3'])
+
+  // After the queue shrinks, previously pinned IDs become eligible for eviction.
+  protectedIds = ['2']
+  internals.catalogLimit = 1
+  internals.pruneCatalog()
+  assert.deepEqual([...internals.catalog.keys()], ['2'])
 })
 
 test('shuffle plays every queued track once before reshuffling and rewinds to the previous track', async context => {
