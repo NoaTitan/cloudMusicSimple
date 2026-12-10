@@ -2,6 +2,7 @@ import { BrowserWindow, ipcMain, screen, type IpcMainEvent, type IpcMainInvokeEv
 import {
   clampDesktopLyricsSize,
   defaultDesktopLyricsSettings,
+  preserveDesktopLyricsSize,
   type DesktopLyricsBounds,
   type DesktopLyricsSettings,
   type DesktopLyricsState,
@@ -96,8 +97,8 @@ function cacheContentBounds(target: BrowserWindow) {
 
 function rememberBounds(target: BrowserWindow) {
   if (target.isDestroyed()) return
-  // Keep the latest coordinates in memory even when the debounced disk write has not run.
-  settings.bounds = target.getBounds()
+  // Track the latest position without saving native creation adjustments as a new requested size.
+  settings.bounds = preserveDesktopLyricsSize(settings.bounds, target.getBounds())
   cacheContentBounds(target)
 }
 
@@ -279,7 +280,9 @@ function resizeWindow(width: number, height: number) {
   const x = Math.round(Math.min(Math.max(resized.x, area.x), area.x + area.width - resized.width))
   const y = Math.round(Math.min(Math.max(resized.y, area.y), area.y + area.height - resized.height))
   if (x !== resized.x || y !== resized.y) target.setPosition(x, y)
-  rememberBounds(target)
+  // Explicit renderer resizing is the only operation that should change the saved size.
+  settings.bounds = { x, y, width: size.width, height: size.height }
+  cacheContentBounds(target)
   scheduleBoundsSave()
 }
 

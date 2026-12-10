@@ -67,6 +67,16 @@ export function clampDesktopLyricsSize(width: number, height: number, maxWidth: 
   }
 }
 
+/** Keep native size adjustments out of persisted bounds so reopening cannot accumulate growth. */
+export function preserveDesktopLyricsSize(requested: DesktopLyricsBounds | undefined, actual: DesktopLyricsBounds): DesktopLyricsBounds {
+  return {
+    x: actual.x,
+    y: actual.y,
+    width: requested?.width ?? actual.width,
+    height: requested?.height ?? actual.height,
+  }
+}
+
 export const defaultPreferences: Preferences = {
   performanceMode: false,
   backgroundVeil: 35,
