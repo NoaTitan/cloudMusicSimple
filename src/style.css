@@ -209,7 +209,7 @@ img { display: block; max-width: 100%; }
 .avatar { display: grid; place-items: center; width: 29px; height: 29px; color: var(--muted); background: var(--hover); border-radius: var(--radius-icon); overflow: hidden; }
 .account-panel { position: absolute; z-index: 10; right: 0; top: calc(100% + var(--content-gap)); width: min(300px, calc(100vw - 42px)); padding: 17px; border-radius: var(--radius-panel); }
 /* Keep floating shadows inside the window even at the narrowest outer inset. */
-.account-panel.glass, .queue-panel.glass {
+.account-panel.glass, .queue-panel.glass, .quality-menu.glass {
   box-shadow: 0 6px min(16px, var(--edge)) -2px rgba(0, 0, 0, .16);
 }
 .account-panel {
@@ -370,6 +370,35 @@ img { display: block; max-width: 100%; }
 .now-playing .cover-art { width: 44px; height: 44px; border-radius: var(--radius-icon); }
 .player-actions { justify-content: end; }
 .player-actions .icon-button { width: 32px; height: 32px; }
+.quality-button[aria-expanded="true"] { color: var(--brand-ink, var(--brand)); background: var(--brand-soft); }
+.quality-menu {
+  position: fixed;
+  z-index: 7;
+  /* Keep the menu off-screen until JS anchors it to the quality button. */
+  left: -9999px;
+  bottom: 0;
+  display: grid;
+  gap: 2px;
+  min-width: 132px;
+  padding: 8px;
+  border-radius: var(--radius-panel);
+}
+.quality-option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-icon);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font-size: 13px;
+  font-weight: 600;
+}
+.quality-option:not(:disabled):hover { background: var(--hover); }
+.quality-option[aria-selected="true"] { color: var(--brand-ink, var(--brand)); background: var(--brand-soft); }
 .transport { min-width: 0; display: grid; gap: 3px; }
 .transport-buttons { display: flex; justify-content: center; align-items: center; gap: 14px; }
 .round-play { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: 50%; color: #fff; background: var(--brand); box-shadow: 0 2px 8px rgba(194, 12, 12, .25); }

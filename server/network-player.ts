@@ -109,6 +109,51 @@ export class NetworkPlayer {
     }
   }
 
+  /** Re-resolve the active stream after quality changes without advancing the queue. */
+  reloadCurrent() {
+    return this.run(async () => {
+      const { queue, index, playing } = this.state
+      const song = queue[index]
+      if (!song) return this.read()
+      // Sample mpv directly; cached state.position can lag while the UI interpolates.
+      let resumeAt = this.state.position
+      if (this.mpv.started && this.state.buffering !== true) {
+        const timePos = await this.mpv.send(['get_property', 'time-pos']).catch(() => undefined)
+        if (typeof timePos === 'number' && Number.isFinite(timePos)) {
+          resumeAt = Math.max(0, timePos - (this.source?.trial?.start ?? 0))
+        }
+      }
+      const change = ++this.playbackChange
+      const source = await this.resolveSource(song.id)
+      if (change !== this.playbackChange) return this.read()
+      const duration = source.trial ? source.trial.end - source.trial.start : song.duration
+      resumeAt = Math.min(Math.max(0, resumeAt), duration)
+      // Bake resume into loadfile so playback does not start at 0 before a later seek lands.
+      const start = (source.trial?.start ?? 0) + resumeAt
+      const options = [
+        start > 0 ? `start=${start}` : '',
+        source.trial ? `end=${source.trial.end}` : '',
+      ].filter(Boolean).join(',')
+      this.source = source
+      this.apply({
+        song: source.trial ? { ...song, availability: 'preview' } : song,
+        duration,
+        position: resumeAt,
+        buffering: true,
+        error: undefined,
+      })
+      try {
+        await this.mpv.send(['loadfile', source.url, 'replace', -1, options])
+        await this.mpv.send(['set_property', 'pause', !playing])
+        this.apply({ playing, buffering: false, sampledAt: Date.now() })
+      } catch (error) {
+        this.apply({ playing: false, buffering: false })
+        throw error
+      }
+      return this.read()
+    })
+  }
+
   /** Compare with the sampled snapshot, which may have changed while mpv was queried. */
   async poll(queueVersion: string | null): Promise<PlaybackPoll> {
     const snapshot = await this.read()

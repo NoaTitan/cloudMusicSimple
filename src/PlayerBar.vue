@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Captions, Heart, ListMusic, LoaderCircle, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, X } from 'lucide-vue-next'
+import { AudioLines, Captions, Heart, ListMusic, LoaderCircle, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, X } from 'lucide-vue-next'
 import CoverArt from './CoverArt.vue'
 import PlaybackQueue from './PlaybackQueue.vue'
-import type { PlayMode, Song } from '../shared/music'
+import { soundQualities, soundQualityLabels, type PlayMode, type Song, type SoundQuality } from '../shared/music'
 import { useMusic } from './store'
 
 const store = useMusic()
 const queueOpen = ref(false)
 const queuePanel = ref<HTMLElement>()
 const queueButton = ref<HTMLButtonElement>()
+const qualityOpen = ref(false)
+const qualityPanel = ref<HTMLElement>()
+const qualityButton = ref<HTMLButtonElement>()
+const qualityMenuStyle = ref<Record<string, string>>({})
 const seek = ref<number>()
 const desktopLyricsOpen = ref(false)
 const canUseDesktopLyrics = Boolean(window.desktopLyrics)
@@ -30,6 +34,7 @@ const modeLabels: Record<PlayMode, string> = {
   'repeat-one': '单曲循环',
 }
 const modeLabel = computed(() => modeLabels[store.playback.mode])
+const qualityLabel = computed(() => soundQualityLabels[store.preferences.soundQuality])
 
 function cyclePlayMode() {
   const mode = store.playback.mode
@@ -49,11 +54,50 @@ function changePosition() {
 
 function outside(event: PointerEvent) {
   const target = event.target
-  if (!queueOpen.value || !(target instanceof Node) || queuePanel.value?.contains(target) || queueButton.value?.contains(target)) return
-  queueOpen.value = false
+  if (!(target instanceof Node)) return
+  if (queueOpen.value && !queuePanel.value?.contains(target) && !queueButton.value?.contains(target)) {
+    queueOpen.value = false
+  }
+  if (qualityOpen.value && !qualityPanel.value?.contains(target) && !qualityButton.value?.contains(target)) {
+    qualityOpen.value = false
+  }
+}
+
+/** Anchor the menu to the trigger so it stays above the quality button, not the window edge. */
+function positionQualityMenu() {
+  if (!qualityOpen.value) return
+  const button = qualityButton.value
+  const panel = qualityPanel.value
+  if (!button || !panel) return
+  const buttonRect = button.getBoundingClientRect()
+  // Clear the whole player chrome; gap from the icon alone still sits on the bar.
+  const playerRect = (button.closest('.player') ?? button).getBoundingClientRect()
+  // First paint can report 0 width; fall back to the CSS min-width so left is not button.right.
+  const width = Math.max(panel.offsetWidth, 132)
+  const gap = 12
+  const left = Math.max(8, Math.min(
+    buttonRect.left + buttonRect.width / 2 - width / 2,
+    window.innerWidth - width - 8,
+  ))
+  qualityMenuStyle.value = {
+    left: `${Math.round(left)}px`,
+    right: 'auto',
+    bottom: `${Math.round(window.innerHeight - playerRect.top + gap)}px`,
+  }
+}
+
+function scheduleQualityMenuPosition() {
+  // Wait for Vue to mount the panel, then for layout so offsetWidth is real.
+  void nextTick(() => {
+    requestAnimationFrame(() => {
+      positionQualityMenu()
+      requestAnimationFrame(positionQualityMenu)
+    })
+  })
 }
 
 async function toggleQueue(event: MouseEvent) {
+  qualityOpen.value = false
   queueOpen.value = !queueOpen.value
   // Wait for the virtual list to mount its current track before moving keyboard focus.
   if (!queueOpen.value || event.detail !== 0) return
@@ -63,11 +107,35 @@ async function toggleQueue(event: MouseEvent) {
   target?.focus({ preventScroll: true })
 }
 
-function closeQueueOnEscape(event: KeyboardEvent) {
+async function toggleQuality(event: MouseEvent) {
+  queueOpen.value = false
+  qualityOpen.value = !qualityOpen.value
+  if (!qualityOpen.value) return
+  scheduleQualityMenuPosition()
+  if (event.detail !== 0) return
+  await nextTick()
+  const selected = qualityPanel.value?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+  selected?.focus({ preventScroll: true })
+}
+
+async function chooseQuality(quality: SoundQuality) {
+  qualityOpen.value = false
+  await store.setSoundQuality(quality)
+  qualityButton.value?.focus({ preventScroll: true })
+}
+
+function closeOverlaysOnEscape(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
   // Let the IME consume Escape while composing without triggering overlay navigation.
   if (event.isComposing || event.keyCode === 229) {
     event.stopPropagation()
+    return
+  }
+  if (qualityOpen.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    qualityOpen.value = false
+    qualityButton.value?.focus({ preventScroll: true })
     return
   }
   if (!queueOpen.value) return
@@ -93,7 +161,8 @@ async function toggleDesktopLyrics() {
 
 onMounted(() => {
   document.addEventListener('pointerdown', outside)
-  window.addEventListener('keydown', closeQueueOnEscape, true)
+  window.addEventListener('keydown', closeOverlaysOnEscape, true)
+  window.addEventListener('resize', positionQualityMenu)
   const desktop = window.desktopLyrics
   if (!desktop) return
   unsubscribeDesktopLyrics = desktop.onStateChanged(state => { desktopLyricsOpen.value = state.open })
@@ -101,7 +170,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', outside)
-  window.removeEventListener('keydown', closeQueueOnEscape, true)
+  window.removeEventListener('keydown', closeOverlaysOnEscape, true)
+  window.removeEventListener('resize', positionQualityMenu)
   unsubscribeDesktopLyrics?.()
 })
 </script>
@@ -111,6 +181,17 @@ onBeforeUnmount(() => {
     <div class="queue-title"><strong>播放队列 <small>{{ store.playback.queue.length }} 首</small></strong></div>
     <p v-if="!store.playback.queue.length" class="queue-empty">播放歌曲或把它加入队列</p>
     <PlaybackQueue v-else :queue="store.playback.queue" :current-index="store.playback.index" :reduced-motion="store.preferences.performanceMode" @select="selectTrack" />
+  </div>
+  <div v-if="qualityOpen" id="sound-quality-menu" ref="qualityPanel" class="quality-menu glass" role="listbox" aria-label="播放音质" :style="qualityMenuStyle">
+    <button
+      v-for="quality in soundQualities"
+      :key="quality"
+      type="button"
+      role="option"
+      class="quality-option"
+      :aria-selected="store.preferences.soundQuality === quality"
+      @click="chooseQuality(quality)"
+    >{{ soundQualityLabels[quality] }}</button>
   </div>
   <div class="player-wrapper">
     <div v-if="store.playerError || store.likeError" class="player-notice glass" role="status">
@@ -146,6 +227,7 @@ onBeforeUnmount(() => {
       <div class="player-actions">
         <button v-if="displayedSong && store.authenticated" class="icon-button like-button" :aria-pressed="liked" :aria-label="(liked ? '取消喜欢 ' : '喜欢 ') + displayedSong.title" @click="store.setLiked(displayedSong.id, !liked)"><Heart :size="18" :fill="liked ? 'currentColor' : 'none'" /></button>
         <button v-if="canUseDesktopLyrics" class="icon-button desktop-lyrics-button" :aria-pressed="desktopLyricsOpen" :aria-label="desktopLyricsOpen ? '关闭桌面歌词' : '开启桌面歌词'" :title="desktopLyricsOpen ? '关闭桌面歌词' : '开启桌面歌词'" @click="toggleDesktopLyrics"><Captions :size="18" /></button>
+        <button ref="qualityButton" class="icon-button quality-button" :aria-expanded="qualityOpen" :aria-controls="qualityOpen ? 'sound-quality-menu' : undefined" :aria-label="`播放音质：${qualityLabel}`" :title="`播放音质：${qualityLabel}`" @click="toggleQuality"><AudioLines :size="18" /></button>
         <button class="icon-button mode-button" :aria-label="`播放模式：${modeLabel}`" :title="`播放模式：${modeLabel}`" @click="cyclePlayMode"><Repeat1 v-if="store.playback.mode === 'repeat-one'" :size="18" /><Shuffle v-else-if="store.playback.mode === 'shuffle'" :size="18" /><Repeat v-else :size="18" /></button>
         <button ref="queueButton" class="icon-button queue-button" :aria-pressed="queueOpen" :aria-controls="queueOpen ? 'playback-queue' : undefined" aria-label="播放队列" @click="toggleQueue"><ListMusic :size="18" /></button>
       </div>
