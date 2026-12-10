@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
-import { emptyPlayback, maxBackgroundBytes, mergePlaybackSnapshot, playbackPosition, type Lyrics, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Preferences, type Session, type Song, type TrackList } from '../shared/music'
+import { emptyPlayback, maxBackgroundBytes, mergePlaybackSnapshot, playbackPosition, type Lyrics, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Preferences, type Session, type Song, type SongChorus, type SoundQuality, type TrackList } from '../shared/music'
 import { PageCache } from './page-cache'
 import { defaultPreferences, preferencesKey, readPreferences } from './preferences'
 
@@ -67,6 +67,7 @@ export const useMusic = defineStore('music', () => {
   let preferencesRevision = 0
   let preferencesSaving = false
   let pendingPreferences: Preferences | null = null
+  let preferencesFlush = Promise.resolve()
   const queuedControls = new Map<Control['type'], { action: Control; version: number }>()
   const sendingControls = new Set<Control['type']>()
   // Bound both entry count and payload size so large playlists or lyrics cannot grow indefinitely.
@@ -80,6 +81,11 @@ export const useMusic = defineStore('music', () => {
     maxWeight: 20_000,
     weightOf: lyrics => lyrics.lines.length,
   })
+  const chorusPages = new PageCache<SongChorus>({
+    maxEntries: 64,
+    maxWeight: 256,
+    weightOf: chorus => Math.max(1, chorus.segments.length),
+  })
   const recommendationPages = new PageCache<PlaylistRecommendations>({
     maxEntries: 4,
     maxWeight: 200,
@@ -91,11 +97,12 @@ export const useMusic = defineStore('music', () => {
     catch { /* The running session keeps its settings when browser storage is unavailable. */ }
   }
 
+  /** Coalesce preference writes so a later change cannot be overwritten by an in-flight older payload. */
   function queuePreferencesSave() {
     pendingPreferences = { ...preferences.value }
-    if (preferencesSaving) return
+    if (preferencesSaving) return preferencesFlush
     preferencesSaving = true
-    void (async () => {
+    preferencesFlush = (async () => {
       while (pendingPreferences) {
         const next = pendingPreferences
         pendingPreferences = null
@@ -104,8 +111,9 @@ export const useMusic = defineStore('music', () => {
       }
     })().finally(() => {
       preferencesSaving = false
-      if (pendingPreferences) queuePreferencesSave()
+      if (pendingPreferences) void queuePreferencesSave()
     })
+    return preferencesFlush
   }
 
   async function loadPreferences() {
@@ -117,7 +125,7 @@ export const useMusic = defineStore('music', () => {
         preferences.value = result.preferences
         cachePreferences()
       } else {
-        queuePreferencesSave()
+        void queuePreferencesSave()
       }
     } catch { /* Keep the cached preferences when the local service is unavailable. */ }
   }
@@ -126,7 +134,22 @@ export const useMusic = defineStore('music', () => {
     preferencesRevision++
     preferences.value[key] = value
     cachePreferences()
-    queuePreferencesSave()
+    void queuePreferencesSave()
+  }
+
+  /** Persist the preferred stream level and wait so the server can reload the current track. */
+  async function setSoundQuality(quality: SoundQuality) {
+    if (preferences.value.soundQuality === quality) return
+    preferencesRevision++
+    preferences.value.soundQuality = quality
+    cachePreferences()
+    try {
+      await queuePreferencesSave()
+      await readPlayback()
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'AUTH') expire()
+      else playerError.value = error instanceof Error ? error.message : '音质设置失败'
+    }
   }
 
   function clearLikes() {
@@ -139,6 +162,7 @@ export const useMusic = defineStore('music', () => {
     revision++
     pages.clear()
     lyricPages.clear()
+    chorusPages.clear()
     recommendationPages.clear()
     clearLikes()
     session.value = { status: 'expired' }
@@ -170,6 +194,10 @@ export const useMusic = defineStore('music', () => {
 
   function loadLyrics(id: string, force = false) {
     return lyricPages.load('lyrics:' + id, () => api<Lyrics>(`lyrics?id=${encodeURIComponent(id)}`), force)
+  }
+
+  function loadChorus(id: string, force = false) {
+    return chorusPages.load('chorus:' + id, () => api<SongChorus>(`chorus?id=${encodeURIComponent(id)}`), force)
   }
 
   async function loadPlaylists() {
@@ -501,8 +529,8 @@ export const useMusic = defineStore('music', () => {
   return {
     preferences, session, playback, pendingSong, position, tickPlayback, currentSongId, playingSongId, playlists, playerError, accountError, libraryError,
     playlistSubscriptions, pendingPlaylistIds, playlistError, isPlaylistSubscribed, setPlaylistSubscribed,
-    liked, likeError, likesRevision, playerBusy, accountBusy, authenticated, needsAuthorization, expire, setPreference, loadPreferences,
-    readPage, loadPage, readDiscoverPlaylists, loadDiscoverPlaylists, loadLyrics, loadPlaylists, loadLikes, setLiked, refreshSession, connect, disconnect, readPlayback, syncDesktopPlayback, disconnectDesktopPlayback, act, seekTo,
+    liked, likeError, likesRevision, playerBusy, accountBusy, authenticated, needsAuthorization, expire, setPreference, setSoundQuality, loadPreferences,
+    readPage, loadPage, readDiscoverPlaylists, loadDiscoverPlaylists, loadLyrics, loadChorus, loadPlaylists, loadLikes, setLiked, refreshSession, connect, disconnect, readPlayback, syncDesktopPlayback, disconnectDesktopPlayback, act, seekTo,
     background, backgroundBusy, backgroundError, loadBackground, uploadBackground, clearBackground,
   }
 })

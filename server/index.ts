@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { defaultDesktopLyricsSettings, maxBackgroundBytes, parsePreferences, type DesktopLyricsSettings, type PlayerAction, type PlayMode, type Preferences, type TrackList } from '../shared/music.ts'
+import { defaultDesktopLyricsSettings, defaultSoundQuality, maxBackgroundBytes, parsePreferences, type DesktopLyricsSettings, type PlayerAction, type PlayMode, type Preferences, type TrackList } from '../shared/music.ts'
 import { backgroundContentType, backgroundFile, type BackgroundImage } from './background-file.ts'
 import { CommunityMusic } from './community.ts'
 import { ServiceError } from './player.ts'
@@ -21,6 +21,8 @@ let settingsWrite: Promise<void> = Promise.resolve()
 const settingsReady = settingsFile.load().then(settings => {
   currentSettings = settings
   community.setPlayMode(settings.playMode)
+  // Restore the preferred stream level before any playback request can resolve a URL.
+  void community.setSoundQuality(settings.preferences?.soundQuality ?? defaultSoundQuality)
 }).catch(() => undefined)
 
 function persistSettings(patch: Partial<Settings>) {
@@ -195,7 +197,16 @@ async function route(req: IncomingMessage): Promise<unknown> {
       return { preferences: currentSettings.preferences ?? null }
     case 'POST /api/preferences': {
       const preferences = await readPreferencesBody(req)
+      const previousQuality = currentSettings.preferences?.soundQuality ?? defaultSoundQuality
       await persistSettings({ preferences })
+      // Reload the live stream when quality changes so the new preference takes effect immediately.
+      if (preferences.soundQuality !== previousQuality) {
+        const work = liveOperation.then(async () => {
+          await community.setSoundQuality(preferences.soundQuality)
+        })
+        liveOperation = work.catch(() => undefined)
+        await work
+      }
       return { preferences }
     }
     case 'GET /api/background':
@@ -242,6 +253,8 @@ async function route(req: IncomingMessage): Promise<unknown> {
     }
     case 'GET /api/lyrics':
       return community.lyrics(url.searchParams.get('id') ?? '')
+    case 'GET /api/chorus':
+      return community.chorus(url.searchParams.get('id') ?? '')
     case 'GET /api/daily':
       return community.daily()
     case 'GET /api/favorites':

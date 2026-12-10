@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { test, type TestContext } from 'node:test'
-import { emptyPlayback, playbackPosition, prefersReducedMotion, type PlayMode, type Song } from '../shared/music.ts'
+import { emptyPlayback, normalizeChorus, parseSoundQuality, playbackPosition, prefersReducedMotion, type PlayMode, type Song } from '../shared/music.ts'
 import { CommunityMusic, communitySong, communitySource, likeParams, playlistItem, sessionCookie } from '../server/community.ts'
 import { playerHost, playerOrigin, playerPort, readAction, readPlaylistSubscription, readPreferencesBody, serveApi } from '../server/index.ts'
 import type { MpvEvent } from '../server/mpv.ts'
@@ -72,7 +72,7 @@ test('community results normalize playlist track metadata and upstream restricti
 })
 
 test('saved preferences survive reload, with safe defaults for corrupt or unavailable storage', () => {
-  const written = { performanceMode: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
+  const written = { performanceMode: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true, soundQuality: 'exhigh' as const }
   assert.deepEqual(readPreferences({ getItem: key => key === preferencesKey ? JSON.stringify(written) : null }), written)
   assert.deepEqual(readPreferences({ getItem: () => '{"volume":900,"performanceMode":"true"}' }), defaultPreferences)
   assert.deepEqual(readPreferences({ getItem: () => '{"opaque":true,"reducedMotion":true}' }), { ...defaultPreferences, performanceMode: true })
@@ -80,6 +80,8 @@ test('saved preferences survive reload, with safe defaults for corrupt or unavai
   assert.deepEqual(readPreferences({ getItem: () => '{"reducedMotion":true,"performanceMode":false}' }), defaultPreferences)
   assert.equal(readPreferences({ getItem: () => '{"showTranslation":true}' }).showTranslation, true)
   assert.equal(readPreferences({ getItem: () => '{"showTranslation":"true"}' }).showTranslation, false)
+  assert.equal(readPreferences({ getItem: () => '{"soundQuality":"lossless"}' }).soundQuality, 'lossless')
+  assert.equal(readPreferences({ getItem: () => '{"soundQuality":"dolby"}' }).soundQuality, defaultPreferences.soundQuality)
   assert.deepEqual(readPreferences({ getItem: () => '{"backgroundVeil":500}' }), { ...defaultPreferences, backgroundVeil: 80 })
   assert.deepEqual(readPreferences({ getItem: () => '{"backgroundVeil":"40"}' }), defaultPreferences)
   assert.deepEqual(readPreferences({ getItem: () => 'bad json' }), defaultPreferences)
@@ -96,7 +98,7 @@ test('preference requests normalize valid values and reject invalid bodies', asy
   const request = (value: unknown) => ({
     async *[Symbol.asyncIterator]() { yield JSON.stringify(value) },
   }) as unknown as IncomingMessage
-  const written = { performanceMode: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
+  const written = { performanceMode: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true, soundQuality: 'hires' as const }
   const invalid = (error: unknown) => error instanceof ServiceError && error.code === 'INVALID_INPUT'
   assert.deepEqual(await readPreferencesBody(request(written)), written)
   assert.deepEqual(await readPreferencesBody(request({ opaque: true, reducedMotion: true })), { ...defaultPreferences, performanceMode: true })
@@ -110,6 +112,22 @@ test('QR response keeps the session cookies and drops all Set-Cookie attributes'
   assert.equal(sessionCookie({ cookie: ['MUSIC_U=fixture; Path=/; HttpOnly', '__csrf=check; Domain=.music.163.com'] }),
     'MUSIC_U=fixture; __csrf=check')
   assert.equal(sessionCookie({ body: { cookie: '__csrf=only' } }), '')
+})
+
+test('chorus responses keep valid regions and drop malformed times', () => {
+  assert.deepEqual(normalizeChorus({
+    code: 200,
+    chorus: [{ id: 347230, startTime: 68324, endTime: 93611 }],
+  }), { segments: [{ start: 68.324, end: 93.611 }] })
+  assert.deepEqual(normalizeChorus({
+    data: [
+      { id: 1, startTime: 1000, endTime: 2000 },
+      { id: 2, startTime: 5000, endTime: 4000 },
+      { id: 3, startTime: 'bad', endTime: 9000 },
+    ],
+  }), { segments: [{ start: 1, end: 2 }] })
+  assert.deepEqual(normalizeChorus(null), { segments: [] })
+  assert.deepEqual(normalizeChorus({ chorus: 'bad' }), { segments: [] })
 })
 
 test('audio accepts authorized NetEase CDN responses and retains trial boundaries', () => {
@@ -434,7 +452,7 @@ test('saved settings preserve supported play modes and fall back to list loop fo
 })
 
 test('saved settings preserve preferences when play mode and interface settings change', () => {
-  const preferences = { performanceMode: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true }
+  const preferences = { performanceMode: true, backgroundVeil: 35, sidebarCollapsed: true, showTranslation: true, soundQuality: 'exhigh' as const }
   const settings = { playMode: 'shuffle' as const, preferences }
   assert.deepEqual(parseSettings(JSON.stringify(settings)), settings)
   assert.deepEqual(parseSettings('{"playMode":"loop","preferences":"bad"}'), { playMode: 'loop' })
@@ -560,6 +578,54 @@ test('a queue change during an mpv sample returns the new queue with its version
   const after = await sample
   assert.notEqual(after.queueVersion, before.queueVersion)
   assert.deepEqual(after.queue?.map(song => song.id), ids.slice(0, 2))
+})
+
+test('sound quality values accept the supported stream levels only', () => {
+  assert.equal(parseSoundQuality('exhigh'), 'exhigh')
+  assert.equal(parseSoundQuality('jymaster'), 'jymaster')
+  assert.equal(parseSoundQuality('sky'), undefined)
+  assert.equal(parseSoundQuality(320000), undefined)
+})
+
+test('reloading the current stream keeps the queue index and resume position', async () => {
+  const catalog = new Map(songs.map(song => [song.id, song]))
+  const loads: string[] = []
+  const commands: Array<(string | number | boolean)[]> = []
+  let source = 'https://m701.music.126.net/standard.mp3'
+  const player = new NetworkPlayer(
+    async () => {
+      loads.push(source)
+      return { url: source }
+    },
+    () => ({
+      started: true,
+      async send(command) {
+        commands.push(command)
+        if (command[0] === 'get_property') {
+          return { 'time-pos': 9, duration: 32, pause: false, 'paused-for-cache': false }[String(command[1])]
+        }
+      },
+      close() {},
+    }),
+  )
+  await player.act({ type: 'play-all', ids: [ids[0], ids[1]] }, catalog, true)
+  // Seed a mid-track position so the reload path has something to restore.
+  await player.act({ type: 'seek', position: 9 }, catalog, false)
+  source = 'https://m701.music.126.net/exhigh.mp3'
+  const reloaded = await player.reloadCurrent()
+  assert.equal(reloaded.song?.id, ids[0])
+  assert.equal(reloaded.index, 0)
+  assert.equal(reloaded.position, 9)
+  assert.equal(reloaded.playing, true)
+  assert.deepEqual(loads, [
+    'https://m701.music.126.net/standard.mp3',
+    'https://m701.music.126.net/exhigh.mp3',
+  ])
+  assert.ok(commands.some(command => (
+    command[0] === 'loadfile'
+    && command[1] === 'https://m701.music.126.net/exhigh.mp3'
+    && String(command[4] ?? '').includes('start=9')
+  )))
 })
 
 test('play-all truncates to the queue limit and enqueue refuses to grow past it', async () => {

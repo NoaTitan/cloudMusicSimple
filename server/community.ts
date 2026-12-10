@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import QRCode from 'qrcode'
-import type { PlayerAction, PlayMode, Playlist, PlaylistDetail, PlaylistRecommendations, Session, Song, TrackList } from '../shared/music.ts'
+import { defaultSoundQuality, normalizeChorus, type PlayerAction, type PlayMode, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Session, type Song, type SoundQuality, type TrackList } from '../shared/music.ts'
 import { normalizeLyrics } from '../shared/lyrics.ts'
 import { NetworkPlayer, type SoundSource } from './network-player.ts'
 import { ServiceError } from './player.ts'
@@ -130,6 +130,7 @@ export class CommunityMusic {
   private saving: Promise<unknown> = Promise.resolve()
   private catalog = new Map<string, Song>()
   private player = new NetworkPlayer(id => this.resolveSound(id))
+  private soundQuality: SoundQuality = defaultSoundQuality
   private readonly catalogLimit = 8000
 
   private async call(name: string, options: Json = {}, cookie = this.cookie) {
@@ -400,7 +401,19 @@ export class CommunityMusic {
     return normalizeLyrics(await this.data('lyric_new', { id }))
   }
 
+  async chorus(id: string) {
+    if (!idOf(id)) throw new ServiceError(400, 'INVALID_INPUT', '曲目编号无效')
+    return normalizeChorus(await this.data('song_chorus', { id }))
+  }
+
   setPlayMode(mode: PlayMode) { this.player.setPlayMode(mode) }
+
+  /** Apply a preferred stream level; reload the current track when the choice actually changes. */
+  setSoundQuality(quality: SoundQuality) {
+    if (this.soundQuality === quality) return Promise.resolve()
+    this.soundQuality = quality
+    return this.player.reloadCurrent()
+  }
 
   private async *userPlaylistPages(uid: string) {
     const limit = 200
@@ -465,7 +478,8 @@ export class CommunityMusic {
     if (!this.catalog.has(id)) await this.ensureTracks([id])
     const song = this.touchCatalog(id)
     if (!song || song.availability === 'unavailable') throw new ServiceError(422, 'NO_AUDIO', '这首曲目暂无可播放的网易云音源')
-    const reply = await this.data('song_url', { id, br: 128000 })
+    // song_url_v1 defaults to xeapi; this package build has no xeapi key, so force weapi.
+    const reply = await this.data('song_url_v1', { id, level: this.soundQuality, crypto: 'weapi' })
     const entry = list(reply.data).find(item => idOf(record(item).id) === id)
     const audio = communitySource(entry)
     if (!audio) throw new ServiceError(422, 'NO_AUDIO', '网易云未向当前账号提供这个版本的可用音源')

@@ -1,12 +1,40 @@
 export type PlayMode = 'loop' | 'shuffle' | 'repeat-one'
 export type Availability = 'available' | 'preview' | 'unavailable' | 'unknown'
 
+/** Preferred NetEase stream level passed to song_url_v1; spatial formats are omitted for mpv. */
+export type SoundQuality = 'standard' | 'higher' | 'exhigh' | 'lossless' | 'hires' | 'jyeffect' | 'jymaster'
+
+export const soundQualities: readonly SoundQuality[] = [
+  'standard', 'higher', 'exhigh', 'lossless', 'hires', 'jyeffect', 'jymaster',
+]
+
+export const soundQualityLabels: Record<SoundQuality, string> = {
+  standard: '标准',
+  higher: '较高',
+  exhigh: '极高',
+  lossless: '无损',
+  hires: 'Hi-Res',
+  jyeffect: '高清臻音',
+  jymaster: '超清母带',
+}
+
+/** Match the previous hard-coded 128 kbps song_url request. */
+export const defaultSoundQuality: SoundQuality = 'standard'
+
+export function parseSoundQuality(value: unknown): SoundQuality | undefined {
+  return typeof value === 'string' && (soundQualities as readonly string[]).includes(value)
+    ? value as SoundQuality
+    : undefined
+}
+
 export interface Preferences {
   performanceMode: boolean
   backgroundVeil: number
   sidebarCollapsed: boolean
   /** Whether the playback page shows translated lyric lines. */
   showTranslation: boolean
+  /** Preferred playback stream quality for song_url_v1. */
+  soundQuality: SoundQuality
 }
 
 export interface DesktopLyricsBounds {
@@ -82,6 +110,7 @@ export const defaultPreferences: Preferences = {
   backgroundVeil: 35,
   sidebarCollapsed: false,
   showTranslation: false,
+  soundQuality: defaultSoundQuality,
 }
 
 export function parsePreferences(value: unknown): Preferences | null {
@@ -93,6 +122,7 @@ export function parsePreferences(value: unknown): Preferences | null {
     backgroundVeil?: unknown
     sidebarCollapsed?: unknown
     showTranslation?: unknown
+    soundQuality?: unknown
   }
   const backgroundVeil = typeof stored.backgroundVeil === 'number' && Number.isFinite(stored.backgroundVeil)
     ? Math.min(80, Math.max(0, Math.round(stored.backgroundVeil)))
@@ -106,6 +136,7 @@ export function parsePreferences(value: unknown): Preferences | null {
     backgroundVeil,
     sidebarCollapsed: stored.sidebarCollapsed === true,
     showTranslation: stored.showTranslation === true,
+    soundQuality: parseSoundQuality(stored.soundQuality) ?? defaultSoundQuality,
   }
 }
 
@@ -163,6 +194,35 @@ export interface LyricLine {
 export interface Lyrics {
   lines: LyricLine[]
   timed: boolean
+}
+
+/** Chorus region on the progress bar, in seconds from the track start. */
+export interface ChorusSegment {
+  start: number
+  end: number
+}
+
+export interface SongChorus {
+  segments: ChorusSegment[]
+}
+
+/** Normalize /song/chorus payloads; times arrive in milliseconds. */
+export function normalizeChorus(value: unknown): SongChorus {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { segments: [] }
+  const body = value as { chorus?: unknown; data?: unknown }
+  const rows = Array.isArray(body.chorus) && body.chorus.length
+    ? body.chorus
+    : Array.isArray(body.data) ? body.data : []
+  const segments: ChorusSegment[] = []
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+    const item = row as { startTime?: unknown; endTime?: unknown }
+    const startMs = typeof item.startTime === 'number' && Number.isFinite(item.startTime) ? item.startTime : undefined
+    const endMs = typeof item.endTime === 'number' && Number.isFinite(item.endTime) ? item.endTime : undefined
+    if (startMs === undefined || endMs === undefined || startMs < 0 || endMs <= startMs) continue
+    segments.push({ start: startMs / 1000, end: endMs / 1000 })
+  }
+  return { segments }
 }
 
 export interface Session {
