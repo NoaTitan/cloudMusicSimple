@@ -3,8 +3,10 @@ import { createServer, type IncomingMessage, type ServerResponse, type Server } 
 import { createRequire } from 'node:module'
 import { extname, join, normalize, sep } from 'node:path'
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray, webContents } from 'electron'
-import { closeAudio, playerHost, playerOrigin, samplePlayback, serveApi, setPlayerPort } from '../server/index.ts'
+import { dpapiProtector } from '../server/credential-store.ts'
+import { closeAudio, playerHost, playerOrigin, samplePlayback, serveApi, setPlayerPort, setSessionProtector, warmupPlayer } from '../server/index.ts'
 import { electronDevApiPort } from '../server/dev-config.ts'
+import { safeStorageProtector } from './credential-store.ts'
 import { closeDesktopLyrics, getDesktopLyricsWindow, initDesktopLyrics, restoreDesktopLyrics } from './desktop-lyrics.ts'
 import { PlaybackBridge } from './playback-bridge.ts'
 import { rendererUrl } from './renderer-url.ts'
@@ -47,10 +49,20 @@ async function serveFile(req: IncomingMessage, res: ServerResponse) {
     return
   }
   try {
-    if (!(await stat(file)).isFile()) throw new Error('not a file')
+    const stats = await stat(file)
+    if (!stats.isFile()) throw new Error('not a file')
+    // Built assets carry a content hash, so the browser may keep them for a year.
+    // The path is normalised, so it uses the platform separator.
+    const cacheControl = path.startsWith('assets' + sep) ? 'public, max-age=31536000, immutable' : 'no-cache'
+    const etag = `W/"${stats.size.toString(16)}-${Math.floor(stats.mtimeMs).toString(16)}"`
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { 'Cache-Control': cacheControl, ETag: etag }).end()
+      return
+    }
     res.writeHead(200, {
       'Content-Type': contentTypes[extname(file).toLowerCase()] ?? 'application/octet-stream',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': cacheControl,
+      ETag: etag,
     })
     res.end(await readFile(file))
   } catch {
@@ -184,6 +196,8 @@ function createWindow() {
     minHeight: isMac ? 540 : 720,
     title: 'CloudMusic Simple',
     backgroundColor: '#f4f4f6',
+    // The window appears with its first painted frame instead of an empty one.
+    show: false,
     // Let web content reach the top edge while AppKit draws the window corners and controls.
     titleBarStyle: 'hidden',
     ...(isMac && { trafficLightPosition: { x: 19, y: 19 } }),
@@ -204,6 +218,15 @@ function createWindow() {
   }
   window = created
   created.removeMenu()
+  created.once('ready-to-show', () => {
+    created.show()
+    // The player starts once the interface is on screen, so its spawn never delays the first frame.
+    void warmupPlayer().catch(() => undefined)
+  })
+  // A renderer that never paints must not leave the app without a window.
+  const showFallback = setTimeout(() => {
+    if (!created.isDestroyed() && !created.isVisible()) created.show()
+  }, 3000)
   created.on('ready-to-show', sendWindowState)
   created.on('maximize', sendWindowState)
   created.on('unmaximize', sendWindowState)
@@ -226,7 +249,10 @@ function createWindow() {
     return { action: 'deny' }
   })
   void created.loadURL(rendererUrl('/'))
-  created.on('closed', () => { if (window === created) window = undefined })
+  created.on('closed', () => {
+    clearTimeout(showFallback)
+    if (window === created) window = undefined
+  })
 }
 
 async function shutdown() {
@@ -248,6 +274,10 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', showWindow)
   app.whenReady().then(async () => {
     app.setAppUserModelId('com.cloudmusic.simple')
+    // The native credential store is only usable once the app is ready.
+    const protector = await safeStorageProtector()
+    // The files written before this change stay readable through DPAPI.
+    if (protector) setSessionProtector(protector, dpapiProtector)
     registerWindowControls()
     registerPlaybackBridge()
     initDesktopLyrics({ getMainWindow: () => window, preloadPath: preload })

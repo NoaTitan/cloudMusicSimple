@@ -2,7 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CalendarDays, ChevronDown, CircleUserRound, Compass, Heart, LibraryBig, LogIn, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Settings2, X } from 'lucide-vue-next'
-import appIcon from '../assets/icon.png'
+// The interface logo is a small copy; the full size icon stays in the installer and the tray.
+import appIcon from '../assets/brand-logo.png'
 import PlayerBar from './PlayerBar.vue'
 import SidebarPlaylists from './SidebarPlaylists.vue'
 import TitleBar from './TitleBar.vue'

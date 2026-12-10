@@ -15,17 +15,56 @@ const string = (data: unknown) => typeof data === 'string' ? data : undefined
 const number = (data: unknown) => typeof data === 'number' && Number.isFinite(data) ? data : undefined
 const idOf = (data: unknown) => /^(?!0$)\d{1,20}$/.test(String(data)) ? String(data) : undefined
 const require = createRequire(import.meta.url)
-let modules: Record<string, Request> | undefined
+const apiPackage = '@neteasecloudmusicapienhanced/api'
+type RawRequest = (...args: unknown[]) => Promise<unknown>
+const modules = new Map<string, Request>()
+let request: RawRequest | undefined
+let packageModules: Record<string, Request> | undefined
 
-function getModule(name: string) {
-  if (!modules) {
-    process.env.ENABLE_GENERAL_UNBLOCK = 'false'
-    process.env.ENABLE_PROXY = 'false'
-    process.env.ENABLE_RANDOM_CN_IP = 'false'
-    process.env.DOTENV_CONFIG_QUIET = 'true'
-    modules = require('@neteasecloudmusicapienhanced/api') as Record<string, Request>
+/** The package reads these flags while it builds its request helper. */
+function prepareEnvironment() {
+  process.env.ENABLE_GENERAL_UNBLOCK = 'false'
+  process.env.ENABLE_PROXY = 'false'
+  process.env.ENABLE_RANDOM_CN_IP = 'false'
+  process.env.DOTENV_CONFIG_QUIET = 'true'
+}
+
+/**
+ * Load one endpoint module directly.
+ * The package entry point requires all 449 endpoints and an express server
+ * before it returns anything, which costs about a second on a cold start;
+ * only the endpoints this app calls are loaded here.
+ */
+function directModule(name: string): Request | undefined {
+  const cached = modules.get(name)
+  if (cached) return cached
+  try {
+    prepareEnvironment()
+    const { cookieToJson } = require(apiPackage + '/util/index.js') as { cookieToJson: (cookie: string) => Json }
+    request ??= require(apiPackage + '/util/request.js') as RawRequest
+    const endpoint = require(apiPackage + '/module/' + name + '.js') as (data: Json, send: RawRequest) => Promise<Result>
+    const wrapper: Request = async data => {
+      const cookie = typeof data.cookie === 'string' ? cookieToJson(data.cookie) : data.cookie ?? {}
+      return endpoint({ ...data, cookie }, (...args: unknown[]) => request!(...args))
+    }
+    modules.set(name, wrapper)
+    return wrapper
+  } catch { return undefined }
+}
+
+/** Fall back to the package entry point when an endpoint is not a plain module. */
+function packageModule(name: string): Request {
+  if (!packageModules) {
+    prepareEnvironment()
+    packageModules = require(apiPackage) as Record<string, Request>
   }
-  return modules[name]
+  const endpoint = packageModules[name]
+  if (!endpoint) throw new ServiceError(502, 'UPSTREAM', '网易云接口暂时不可用')
+  return endpoint
+}
+
+function getModule(name: string): Request {
+  return directModule(name) ?? packageModule(name)
 }
 
 function mediaUrl(value: unknown, audio = false) {
@@ -493,6 +532,10 @@ export class CommunityMusic {
     // The new queue replaces the old one, so previously protected IDs can now be evicted.
     this.pruneCatalog()
     return result
+  }
+  /** Bring the player transport up while the interface is idle, so the first song starts without the spawn delay. */
+  async warmup() {
+    await this.player.warmup()
   }
   close() { this.player.reset() }
 }

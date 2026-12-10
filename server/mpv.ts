@@ -38,6 +38,11 @@ export class Mpv {
 
   get started() { return Boolean(this.socket) }
 
+  /** Start the player process before the first command, so playback does not wait for the spawn. */
+  async warmup() {
+    await this.connection()
+  }
+
   send(command: CommandValue[]): Promise<unknown> {
     return this.connection().then(socket => new Promise((resolve, reject) => {
       const id = ++this.sequence

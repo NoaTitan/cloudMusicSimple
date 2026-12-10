@@ -13,6 +13,8 @@ export interface PlayerTransport {
   readonly started: boolean
   send(command: (string | number | boolean)[]): Promise<unknown>
   close(): void
+  /** Optional: bring the transport up early so the first playback does not wait for it. */
+  warmup?(): Promise<unknown>
 }
 
 export class NetworkPlayer {
@@ -69,6 +71,11 @@ export class NetworkPlayer {
         this.apply({ playing: false, buffering: false, error: '下一首没有可用音源' })
       })
     }
+  }
+
+  /** Bring the transport up while the interface is idle. */
+  async warmup() {
+    await this.mpv.warmup?.()
   }
 
   reset() {

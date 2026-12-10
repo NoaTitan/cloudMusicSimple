@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { defaultDesktopLyricsSettings, defaultSoundQuality, maxBackgroundBytes, parsePreferences, type DesktopLyricsSettings, type PlayerAction, type PlayMode, type Preferences, type TrackList } from '../shared/music.ts'
 import { backgroundContentType, backgroundFile, type BackgroundImage } from './background-file.ts'
 import { CommunityMusic } from './community.ts'
+import { setSessionProtector } from './session-file.ts'
 import { ServiceError } from './player.ts'
 import { mergeSettings, settingsFile, type Settings } from './settings-file.ts'
 
@@ -53,6 +54,14 @@ export async function saveDesktopLyricsSettings(settings: DesktopLyricsSettings)
 }
 
 export function closeAudio() { community.close() }
+
+/** Bring the player transport up while the interface is idle, so the first song starts without the spawn delay. */
+export async function warmupPlayer() {
+  await community.warmup()
+}
+
+// The desktop build hands over the native credential store; the Node server keeps DPAPI.
+export { setSessionProtector }
 
 /** Let the Electron main process share one playback sampler across all renderer windows. */
 export async function samplePlayback(queueVersion: string | null) {

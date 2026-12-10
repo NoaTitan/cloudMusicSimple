@@ -2,9 +2,6 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
-import DiscoverPlaylistsPage from './DiscoverPlaylistsPage.vue'
-import MusicPage from './MusicPage.vue'
-import NowPlayingPage from './NowPlayingPage.vue'
 import { prefersReducedMotion } from '../shared/music'
 import { useMusic } from './store'
 import './style.css'
@@ -14,12 +11,13 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/', redirect: '/daily' },
-    { path: '/daily', name: 'daily', component: MusicPage },
-    { path: '/discover', name: 'discover', component: DiscoverPlaylistsPage },
-    { path: '/favorites', name: 'favorites', component: MusicPage },
-    { path: '/search', name: 'search', component: MusicPage },
-    { path: '/playlist/:id', name: 'playlist', component: MusicPage },
-    { path: '/now-playing', name: 'now-playing', component: NowPlayingPage },
+    // Route pages load on demand, so the first frame only parses what it shows.
+    { path: '/daily', name: 'daily', component: () => import('./MusicPage.vue') },
+    { path: '/discover', name: 'discover', component: () => import('./DiscoverPlaylistsPage.vue') },
+    { path: '/favorites', name: 'favorites', component: () => import('./MusicPage.vue') },
+    { path: '/search', name: 'search', component: () => import('./MusicPage.vue') },
+    { path: '/playlist/:id', name: 'playlist', component: () => import('./MusicPage.vue') },
+    { path: '/now-playing', name: 'now-playing', component: () => import('./NowPlayingPage.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/daily' },
   ],
 })
