@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { AudioLines, Captions, Heart, ListMusic, LoaderCircle, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, X } from 'lucide-vue-next'
 import CoverArt from './CoverArt.vue'
 import PlaybackQueue from './PlaybackQueue.vue'
-import { soundQualities, soundQualityLabels, type PlayMode, type Song, type SoundQuality } from '../shared/music'
+import { soundQualities, soundQualityLabels, type ChorusSegment, type PlayMode, type Song, type SoundQuality } from '../shared/music'
 import { useMusic } from './store'
 
 const store = useMusic()
@@ -18,6 +18,8 @@ const seek = ref<number>()
 const desktopLyricsOpen = ref(false)
 const canUseDesktopLyrics = Boolean(window.desktopLyrics)
 let unsubscribeDesktopLyrics: (() => void) | undefined
+const chorusSegments = shallowRef<ChorusSegment[]>([])
+let chorusRequest = 0
 const song = computed(() => store.playback.song)
 const displayedSong = computed(() => store.pendingSong ?? song.value)
 const loadingSound = computed(() => Boolean(store.pendingSong) || store.playback.buffering === true)
@@ -35,6 +37,17 @@ const modeLabels: Record<PlayMode, string> = {
 }
 const modeLabel = computed(() => modeLabels[store.playback.mode])
 const qualityLabel = computed(() => soundQualityLabels[store.preferences.soundQuality])
+/** Keep markers inside the playable duration (trial clips can be shorter than the catalog length). */
+const chorusMarks = computed(() => {
+  const duration = store.playback.duration
+  if (!duration || store.pendingSong) return []
+  return chorusSegments.value
+    .filter(segment => segment.start < duration)
+    .map(segment => ({
+      start: segment.start,
+      startRatio: segment.start / duration,
+    }))
+})
 
 function cyclePlayMode() {
   const mode = store.playback.mode
@@ -51,6 +64,24 @@ function changePosition() {
   if (value !== undefined) store.seekTo(value)
   seek.value = undefined
 }
+
+function seekChorus(start: number) {
+  if (!song.value || store.playerBusy || !store.playback.duration) return
+  store.seekTo(Math.min(start, store.playback.duration))
+}
+
+watch([() => displayedSong.value?.id, () => store.authenticated], ([id, authenticated]) => {
+  const request = ++chorusRequest
+  chorusSegments.value = []
+  if (!id || !authenticated) return
+  void store.loadChorus(id).then(chorus => {
+    if (request !== chorusRequest) return
+    chorusSegments.value = chorus.segments
+  }).catch(() => {
+    // Missing chorus data is normal; keep the timeline clear instead of surfacing an error.
+    if (request === chorusRequest) chorusSegments.value = []
+  })
+}, { immediate: true })
 
 function outside(event: PointerEvent) {
   const target = event.target
@@ -218,9 +249,23 @@ onBeforeUnmount(() => {
         </div>
         <div class="timeline">
           <span>{{ time(position) }}</span>
-          <input aria-label="播放进度" type="range" min="0" :max="store.playback.duration || 1" step="0.1" :value="position" :disabled="!song || !store.playback.duration || store.playerBusy"
-            :style="{ '--range-ratio': String(store.playback.duration ? position / store.playback.duration : 0) }"
-            @input="seek = Number(($event.target as HTMLInputElement).value)" @change="changePosition" />
+          <div class="timeline-slider">
+            <button
+              v-for="(mark, index) in chorusMarks"
+              :key="'mark-' + index"
+              type="button"
+              class="chorus-mark"
+              :style="{ left: `${mark.startRatio * 100}%` }"
+              :aria-label="`跳到副歌 ${time(mark.start)}`"
+              :title="`副歌 ${time(mark.start)}`"
+              :disabled="!song || store.playerBusy"
+              @pointerdown.stop
+              @click.stop="seekChorus(mark.start)"
+            ></button>
+            <input aria-label="播放进度" type="range" min="0" :max="store.playback.duration || 1" step="0.1" :value="position" :disabled="!song || !store.playback.duration || store.playerBusy"
+              :style="{ '--range-ratio': String(store.playback.duration ? position / store.playback.duration : 0) }"
+              @input="seek = Number(($event.target as HTMLInputElement).value)" @change="changePosition" />
+          </div>
           <span>{{ time(store.playback.duration) }}</span>
         </div>
       </div>

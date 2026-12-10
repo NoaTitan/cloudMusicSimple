@@ -196,6 +196,35 @@ export interface Lyrics {
   timed: boolean
 }
 
+/** Chorus region on the progress bar, in seconds from the track start. */
+export interface ChorusSegment {
+  start: number
+  end: number
+}
+
+export interface SongChorus {
+  segments: ChorusSegment[]
+}
+
+/** Normalize /song/chorus payloads; times arrive in milliseconds. */
+export function normalizeChorus(value: unknown): SongChorus {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { segments: [] }
+  const body = value as { chorus?: unknown; data?: unknown }
+  const rows = Array.isArray(body.chorus) && body.chorus.length
+    ? body.chorus
+    : Array.isArray(body.data) ? body.data : []
+  const segments: ChorusSegment[] = []
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+    const item = row as { startTime?: unknown; endTime?: unknown }
+    const startMs = typeof item.startTime === 'number' && Number.isFinite(item.startTime) ? item.startTime : undefined
+    const endMs = typeof item.endTime === 'number' && Number.isFinite(item.endTime) ? item.endTime : undefined
+    if (startMs === undefined || endMs === undefined || startMs < 0 || endMs <= startMs) continue
+    segments.push({ start: startMs / 1000, end: endMs / 1000 })
+  }
+  return { segments }
+}
+
 export interface Session {
   status: 'signed-out' | 'authorizing' | 'ready' | 'expired'
   profile?: { name: string; avatar?: string }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { test, type TestContext } from 'node:test'
-import { emptyPlayback, parseSoundQuality, playbackPosition, prefersReducedMotion, type PlayMode, type Song } from '../shared/music.ts'
+import { emptyPlayback, normalizeChorus, parseSoundQuality, playbackPosition, prefersReducedMotion, type PlayMode, type Song } from '../shared/music.ts'
 import { CommunityMusic, communitySong, communitySource, likeParams, playlistItem, sessionCookie } from '../server/community.ts'
 import { playerHost, playerOrigin, playerPort, readAction, readPlaylistSubscription, readPreferencesBody, serveApi } from '../server/index.ts'
 import type { MpvEvent } from '../server/mpv.ts'
@@ -112,6 +112,22 @@ test('QR response keeps the session cookies and drops all Set-Cookie attributes'
   assert.equal(sessionCookie({ cookie: ['MUSIC_U=fixture; Path=/; HttpOnly', '__csrf=check; Domain=.music.163.com'] }),
     'MUSIC_U=fixture; __csrf=check')
   assert.equal(sessionCookie({ body: { cookie: '__csrf=only' } }), '')
+})
+
+test('chorus responses keep valid regions and drop malformed times', () => {
+  assert.deepEqual(normalizeChorus({
+    code: 200,
+    chorus: [{ id: 347230, startTime: 68324, endTime: 93611 }],
+  }), { segments: [{ start: 68.324, end: 93.611 }] })
+  assert.deepEqual(normalizeChorus({
+    data: [
+      { id: 1, startTime: 1000, endTime: 2000 },
+      { id: 2, startTime: 5000, endTime: 4000 },
+      { id: 3, startTime: 'bad', endTime: 9000 },
+    ],
+  }), { segments: [{ start: 1, end: 2 }] })
+  assert.deepEqual(normalizeChorus(null), { segments: [] })
+  assert.deepEqual(normalizeChorus({ chorus: 'bad' }), { segments: [] })
 })
 
 test('audio accepts authorized NetEase CDN responses and retains trial boundaries', () => {

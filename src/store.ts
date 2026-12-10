@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
-import { emptyPlayback, maxBackgroundBytes, mergePlaybackSnapshot, playbackPosition, type Lyrics, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Preferences, type Session, type Song, type SoundQuality, type TrackList } from '../shared/music'
+import { emptyPlayback, maxBackgroundBytes, mergePlaybackSnapshot, playbackPosition, type Lyrics, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Preferences, type Session, type Song, type SongChorus, type SoundQuality, type TrackList } from '../shared/music'
 import { PageCache } from './page-cache'
 import { defaultPreferences, preferencesKey, readPreferences } from './preferences'
 
@@ -81,6 +81,11 @@ export const useMusic = defineStore('music', () => {
     maxWeight: 20_000,
     weightOf: lyrics => lyrics.lines.length,
   })
+  const chorusPages = new PageCache<SongChorus>({
+    maxEntries: 64,
+    maxWeight: 256,
+    weightOf: chorus => Math.max(1, chorus.segments.length),
+  })
   const recommendationPages = new PageCache<PlaylistRecommendations>({
     maxEntries: 4,
     maxWeight: 200,
@@ -157,6 +162,7 @@ export const useMusic = defineStore('music', () => {
     revision++
     pages.clear()
     lyricPages.clear()
+    chorusPages.clear()
     recommendationPages.clear()
     clearLikes()
     session.value = { status: 'expired' }
@@ -188,6 +194,10 @@ export const useMusic = defineStore('music', () => {
 
   function loadLyrics(id: string, force = false) {
     return lyricPages.load('lyrics:' + id, () => api<Lyrics>(`lyrics?id=${encodeURIComponent(id)}`), force)
+  }
+
+  function loadChorus(id: string, force = false) {
+    return chorusPages.load('chorus:' + id, () => api<SongChorus>(`chorus?id=${encodeURIComponent(id)}`), force)
   }
 
   async function loadPlaylists() {
@@ -520,7 +530,7 @@ export const useMusic = defineStore('music', () => {
     preferences, session, playback, pendingSong, position, tickPlayback, currentSongId, playingSongId, playlists, playerError, accountError, libraryError,
     playlistSubscriptions, pendingPlaylistIds, playlistError, isPlaylistSubscribed, setPlaylistSubscribed,
     liked, likeError, likesRevision, playerBusy, accountBusy, authenticated, needsAuthorization, expire, setPreference, setSoundQuality, loadPreferences,
-    readPage, loadPage, readDiscoverPlaylists, loadDiscoverPlaylists, loadLyrics, loadPlaylists, loadLikes, setLiked, refreshSession, connect, disconnect, readPlayback, syncDesktopPlayback, disconnectDesktopPlayback, act, seekTo,
+    readPage, loadPage, readDiscoverPlaylists, loadDiscoverPlaylists, loadLyrics, loadChorus, loadPlaylists, loadLikes, setLiked, refreshSession, connect, disconnect, readPlayback, syncDesktopPlayback, disconnectDesktopPlayback, act, seekTo,
     background, backgroundBusy, backgroundError, loadBackground, uploadBackground, clearBackground,
   }
 })

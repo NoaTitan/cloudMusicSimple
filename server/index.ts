@@ -253,6 +253,8 @@ async function route(req: IncomingMessage): Promise<unknown> {
     }
     case 'GET /api/lyrics':
       return community.lyrics(url.searchParams.get('id') ?? '')
+    case 'GET /api/chorus':
+      return community.chorus(url.searchParams.get('id') ?? '')
     case 'GET /api/daily':
       return community.daily()
     case 'GET /api/favorites':

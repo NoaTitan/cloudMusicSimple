@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import QRCode from 'qrcode'
-import { defaultSoundQuality, type PlayerAction, type PlayMode, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Session, type Song, type SoundQuality, type TrackList } from '../shared/music.ts'
+import { defaultSoundQuality, normalizeChorus, type PlayerAction, type PlayMode, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Session, type Song, type SoundQuality, type TrackList } from '../shared/music.ts'
 import { normalizeLyrics } from '../shared/lyrics.ts'
 import { NetworkPlayer, type SoundSource } from './network-player.ts'
 import { ServiceError } from './player.ts'
@@ -399,6 +399,11 @@ export class CommunityMusic {
   async lyrics(id: string) {
     if (!idOf(id)) throw new ServiceError(400, 'INVALID_INPUT', '曲目编号无效')
     return normalizeLyrics(await this.data('lyric_new', { id }))
+  }
+
+  async chorus(id: string) {
+    if (!idOf(id)) throw new ServiceError(400, 'INVALID_INPUT', '曲目编号无效')
+    return normalizeChorus(await this.data('song_chorus', { id }))
   }
 
   setPlayMode(mode: PlayMode) { this.player.setPlayMode(mode) }
