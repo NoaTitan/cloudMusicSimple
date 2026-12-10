@@ -1,6 +1,6 @@
 {
   "name": "cloud-music-simple",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "第三方网易云音乐播放器",
   "main": "dist-electron/main.js",
   "scripts": {
