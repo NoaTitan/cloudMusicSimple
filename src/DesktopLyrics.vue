@@ -398,7 +398,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 2px;
   padding: 3px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-panel);
   background: rgba(0, 0, 0, .28);
   transform: translateX(-50%);
   -webkit-app-region: no-drag;
@@ -412,7 +412,7 @@ onBeforeUnmount(() => {
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--radius-panel);
   color: #fff;
   background: transparent;
   text-shadow: 0 1px 2px #000;
@@ -499,7 +499,7 @@ onBeforeUnmount(() => {
 
 .desktop-lyrics-retry {
   border: 1px solid rgba(255, 255, 255, .65);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   padding: 2px 9px;
   color: white;
   background: rgba(0, 0, 0, .65);

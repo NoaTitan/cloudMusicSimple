@@ -171,6 +171,14 @@ export class CommunityMusic {
   private player = new NetworkPlayer(id => this.resolveSound(id))
   private soundQuality: SoundQuality = defaultSoundQuality
   private readonly catalogLimit = 8000
+  /** Playlist context for the live heart-mode queue. Cleared when the user picks another list. */
+  private heart?: { playlistId: string; startId: string }
+  private readonly heartStartCount = 10
+  private readonly heartRefillCount = 5
+
+  constructor() {
+    this.player.setExtender(() => this.extendHeart())
+  }
 
   private async call(name: string, options: Json = {}, cookie = this.cookie) {
     const endpoint = getModule(name)
@@ -230,6 +238,7 @@ export class CommunityMusic {
     this.cookie = ''
     this.account = undefined
     this.qr = undefined
+    this.heart = undefined
     this.catalog.clear()
     this.player.reset()
     this.expired = expired
@@ -398,26 +407,95 @@ export class CommunityMusic {
 
   /** Read the system playlist because the like-membership endpoint is unordered. */
   async favorite(): Promise<TrackList> {
-    const account = await this.requireAccount()
-    for await (const rows of this.userPlaylistPages(account.id)) {
-      const system = rows.find(row => row.specialType === 5
-        && idOf(row.userId ?? record(row.creator).userId) === account.id && idOf(row.id))
-      if (!system) continue
-
-      const raw = record((await this.data('playlist_detail', { id: idOf(system.id) })).playlist)
-      const tracks = list(raw.trackIds).map(record)
-      // Stable sorting keeps the playlist order for ties and unknown addition times.
-      tracks.sort((a, b) => Math.max(0, number(b.at) ?? 0) - Math.max(0, number(a.at) ?? 0))
-      const ids = tracks.map(track => idOf(track.id)).filter((id): id is string => Boolean(id))
-      const total = Math.max(ids.length, number(raw.trackCount) ?? 0)
+    const found = await this.favoritePlaylist()
+    if (found) {
+      const ids = this.newestTrackIds(found.raw)
+      const total = Math.max(ids.length, number(found.raw.trackCount) ?? 0)
       if (ids.length) return this.details(ids, total)
       if (total) throw errorFor(undefined)
-      break
     }
 
     // A missing index can look like an empty collection. Confirm before clearing the view.
     if ((await this.likedIds()).length) throw errorFor(undefined)
     return this.tracks([])
+  }
+
+  /** Owned liked-songs playlist. Heart mode needs its id as the recommendation context. */
+  private async favoritePlaylist() {
+    const account = await this.requireAccount()
+    for await (const rows of this.userPlaylistPages(account.id)) {
+      const system = rows.find(row => row.specialType === 5
+        && idOf(row.userId ?? record(row.creator).userId) === account.id && idOf(row.id))
+      const id = system ? idOf(system.id) : undefined
+      if (!id) continue
+      return { id, raw: record((await this.data('playlist_detail', { id })).playlist) }
+    }
+  }
+
+  /** Stable ordering keeps playlist order for ties and tracks with no addition time. */
+  private newestTrackIds(raw: Json) {
+    const tracks = list(raw.trackIds).map(record)
+    tracks.sort((a, b) => Math.max(0, number(b.at) ?? 0) - Math.max(0, number(a.at) ?? 0))
+    return tracks.map(track => idOf(track.id)).filter((id): id is string => Boolean(id))
+  }
+
+  private async intelligence(id: string, playlistId: string, startId: string, count: number) {
+    const result = await this.data('playmode_intelligence_list', { id, pid: playlistId, sid: startId, count })
+    // The upstream list can be longer than count, so callers keep only the batch they asked for.
+    return this.normalize(list(result.data).map(item => record(item).songInfo ?? item))
+  }
+
+  private takePlayable(songs: Song[], count: number, blocked: ReadonlySet<string> = new Set()) {
+    const chosen: Song[] = []
+    const seen = new Set(blocked)
+    for (const song of songs) {
+      if (song.availability === 'unavailable' || seen.has(song.id)) continue
+      seen.add(song.id)
+      chosen.push(song)
+      if (chosen.length === count) break
+    }
+    return chosen
+  }
+
+  private clearHeart() {
+    this.heart = undefined
+    this.player.setHeart(false)
+  }
+
+  private async startHeart(snapshot: boolean) {
+    const found = await this.favoritePlaylist()
+    const seed = this.player.currentTrackId() ?? (found ? this.newestTrackIds(found.raw)[0] : undefined)
+    if (!found || !seed) throw new ServiceError(422, 'NO_AUDIO', '红心歌曲为空，无法开始心动模式')
+    const songs = this.takePlayable(await this.intelligence(seed, found.id, seed, this.heartStartCount), this.heartStartCount)
+    if (!songs.length) throw new ServiceError(422, 'NO_AUDIO', '暂时没有可播放的心动推荐')
+    this.heart = { playlistId: found.id, startId: seed }
+    this.player.setHeart(true)
+    this.rememberSongs(songs)
+    try {
+      const result = await this.player.act({ type: 'play-all', ids: songs.map(song => song.id) }, this.catalog, snapshot)
+      this.pruneCatalog()
+      return result
+    } catch (error) {
+      this.clearHeart()
+      throw error
+    }
+  }
+
+  /** A failed refill must leave the current track playing; the next boundary asks again. */
+  private async extendHeart() {
+    const session = this.heart
+    const id = this.player.currentTrackId()
+    if (!session || !id) return []
+    try {
+      const seen = new Set(this.player.queueIds())
+      const fresh = this.takePlayable(
+        await this.intelligence(id, session.playlistId, session.startId, this.heartRefillCount),
+        this.heartRefillCount,
+        seen,
+      )
+      this.rememberSongs(fresh, [...seen, ...fresh.map(song => song.id)])
+      return fresh
+    } catch { return [] }
   }
 
   async setLiked(id: string, liked: boolean) {
@@ -527,7 +605,10 @@ export class CommunityMusic {
 
   playback(queueVersion: string | null) { return this.player.poll(queueVersion) }
   async act(action: PlayerAction, snapshot: boolean) {
+    if (action.type === 'heart') return this.startHeart(snapshot)
     if (action.type === 'play' || action.type === 'play-all' || action.type === 'enqueue') await this.ensureTracks(action.ids)
+    // Drop heart mode before the replacement queue is built, so the new snapshot is not refilled.
+    if (action.type === 'play' || action.type === 'play-all') this.clearHeart()
     const result = await this.player.act(action, this.catalog, snapshot)
     // The new queue replaces the old one, so previously protected IDs can now be evicted.
     this.pruneCatalog()
@@ -537,5 +618,8 @@ export class CommunityMusic {
   async warmup() {
     await this.player.warmup()
   }
-  close() { this.player.reset() }
+  close() {
+    this.heart = undefined
+    this.player.reset()
+  }
 }

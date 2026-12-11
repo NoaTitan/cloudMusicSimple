@@ -180,6 +180,7 @@ export async function readAction(req: IncomingMessage): Promise<PlayerAction> {
     case 'resume':
     case 'next':
     case 'previous':
+    case 'heart':
       return action
   }
   throw new ServiceError(400, 'INVALID_INPUT', '播放请求无效')

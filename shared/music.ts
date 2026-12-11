@@ -239,6 +239,8 @@ export interface Playback {
   duration: number
   mode: PlayMode
   playing: boolean
+  /** True while the queue is being extended by NetEase heart mode. */
+  heart: boolean
   buffering?: boolean
   sampledAt: number
   error?: string
@@ -266,6 +268,7 @@ export type PlayerAction =
   | { type: 'select'; index: number }
   | { type: 'seek'; position: number }
   | { type: 'mode'; mode: PlayMode }
+  | { type: 'heart' }
   | { type: 'pause' | 'resume' | 'next' | 'previous' }
 
 export const maxBackgroundBytes = 8 * 1024 * 1024
@@ -281,5 +284,5 @@ export function playbackPosition(playback: Playback, now: number, pending = fals
 
 export const emptyPlayback = (): Playback => ({
   song: null, queue: [], index: -1, position: 0, duration: 0,
-  mode: 'loop', playing: false, sampledAt: Date.now(),
+  mode: 'loop', heart: false, playing: false, sampledAt: Date.now(),
 })

@@ -56,6 +56,27 @@ export class PlayOrder {
     }
   }
 
+  /** New tracks should be the next ones reached, including while the queue is shuffled. */
+  insertAfter(currentIndex: number, count: number) {
+    if (count <= 0) return
+    const at = currentIndex + 1
+    const current = this.valid(currentIndex)
+    const built = this.mode === 'shuffle' && this.order.length === this.length && this.positions.has(current)
+    this.length += count
+    if (this.mode !== 'shuffle') return
+    if (!built) {
+      this.build(current)
+      this.placeNext(at, count)
+      return
+    }
+    const shifted = this.order.map(index => index >= at ? index + count : index)
+    const cursor = shifted.indexOf(current)
+    const injected = Array.from({ length: count }, (_, offset) => at + offset)
+    this.order = [...shifted.slice(0, cursor + 1), ...injected, ...shifted.slice(cursor + 1)]
+    this.cursor = cursor
+    this.reindex()
+  }
+
   setMode(mode: PlayMode, currentIndex: number) {
     this.mode = mode
     this.order = []
@@ -76,6 +97,17 @@ export class PlayOrder {
     return this.order[Math.min(1, this.order.length - 1)]
   }
 
+  /**
+   * Tracks still ahead of this one before loop wraps or shuffle reshuffles.
+   * Heart mode uses this so a refill lands before that boundary.
+   */
+  remainingAhead(index: number) {
+    if (this.length === 0) return 0
+    if (this.mode !== 'shuffle') return Math.max(0, this.length - 1 - this.valid(index))
+    this.locate(index)
+    return Math.max(0, this.order.length - 1 - this.cursor)
+  }
+
   /** Natural playback repeats only the current track in single-repeat mode. */
   naturalAdvance(index: number) {
     if (this.length === 0) return -1
@@ -93,6 +125,21 @@ export class PlayOrder {
 
   private valid(index: number) {
     return index >= 0 && index < this.length ? index : 0
+  }
+
+  /** Keep an inserted block immediately after the current track once a shuffle order exists. */
+  private placeNext(at: number, count: number) {
+    const injected = new Set(Array.from({ length: count }, (_, offset) => at + offset))
+    const rest = this.order.filter(index => !injected.has(index))
+    const block = Array.from({ length: count }, (_, offset) => at + offset)
+    this.order = [rest[0], ...block, ...rest.slice(1)]
+    this.cursor = 0
+    this.reindex()
+  }
+
+  private reindex() {
+    this.positions.clear()
+    for (let position = 0; position < this.order.length; position++) this.positions.set(this.order[position], position)
   }
 
   private locate(index: number) {

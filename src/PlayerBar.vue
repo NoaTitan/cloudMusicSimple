@@ -95,16 +95,12 @@ function outside(event: PointerEvent) {
 }
 
 /** Anchor the menu to the trigger so it stays above the quality button, not the window edge. */
-function positionQualityMenu() {
-  if (!qualityOpen.value) return
+function placeQualityMenu(width: number) {
   const button = qualityButton.value
-  const panel = qualityPanel.value
-  if (!button || !panel) return
+  if (!button) return
   const buttonRect = button.getBoundingClientRect()
   // Clear the whole player chrome; gap from the icon alone still sits on the bar.
   const playerRect = (button.closest('.player') ?? button).getBoundingClientRect()
-  // First paint can report 0 width; fall back to the CSS min-width so left is not button.right.
-  const width = Math.max(panel.offsetWidth, 132)
   const gap = 12
   const left = Math.max(8, Math.min(
     buttonRect.left + buttonRect.width / 2 - width / 2,
@@ -115,6 +111,14 @@ function positionQualityMenu() {
     right: 'auto',
     bottom: `${Math.round(window.innerHeight - playerRect.top + gap)}px`,
   }
+}
+
+function positionQualityMenu() {
+  if (!qualityOpen.value) return
+  const panel = qualityPanel.value
+  if (!panel) return
+  // First paint can report 0 width; fall back to the CSS min-width so left is not button.right.
+  placeQualityMenu(Math.max(panel.offsetWidth, 132))
 }
 
 function scheduleQualityMenuPosition() {
@@ -140,8 +144,13 @@ async function toggleQueue(event: MouseEvent) {
 
 async function toggleQuality(event: MouseEvent) {
   queueOpen.value = false
-  qualityOpen.value = !qualityOpen.value
-  if (!qualityOpen.value) return
+  if (qualityOpen.value) {
+    qualityOpen.value = false
+    return
+  }
+  // Place it before the first paint so the open spring does not play off-screen.
+  placeQualityMenu(132)
+  qualityOpen.value = true
   scheduleQualityMenuPosition()
   if (event.detail !== 0) return
   await nextTick()
@@ -208,11 +217,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <Transition name="panel-up">
   <div v-if="queueOpen" id="playback-queue" ref="queuePanel" class="queue-panel glass" role="region" aria-label="播放队列" tabindex="-1">
     <div class="queue-title"><strong>播放队列 <small>{{ store.playback.queue.length }} 首</small></strong></div>
     <p v-if="!store.playback.queue.length" class="queue-empty">播放歌曲或把它加入队列</p>
     <PlaybackQueue v-else :queue="store.playback.queue" :current-index="store.playback.index" :reduced-motion="store.preferences.performanceMode" @select="selectTrack" />
   </div>
+  </Transition>
+  <Transition name="panel-up">
   <div v-if="qualityOpen" id="sound-quality-menu" ref="qualityPanel" class="quality-menu glass" role="listbox" aria-label="播放音质" :style="qualityMenuStyle">
     <button
       v-for="quality in soundQualities"
@@ -224,6 +236,7 @@ onBeforeUnmount(() => {
       @click="chooseQuality(quality)"
     >{{ soundQualityLabels[quality] }}</button>
   </div>
+  </Transition>
   <div class="player-wrapper">
     <div v-if="store.playerError || store.likeError" class="player-notice glass" role="status">
       {{ store.playerError || store.likeError }}

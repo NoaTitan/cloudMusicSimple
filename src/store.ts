@@ -432,10 +432,22 @@ export const useMusic = defineStore('music', () => {
   }
 
   function previewSong(action: PlayerAction) {
-    const { queue, index, mode: playMode } = playback.value
+    const { queue, index, mode: playMode, heart } = playback.value
     if ((playMode !== 'loop' && playMode !== 'repeat-one') || !queue.length || index < 0) return undefined
+    // Heart mode does not wrap, so the pending title must not flash a track from the other end.
+    if (heart && action.type === 'previous' && index <= 0) return undefined
+    if (heart && action.type === 'next' && index >= queue.length - 1) return undefined
     const offset = action.type === 'next' ? 1 : action.type === 'previous' ? -1 : 0
     return offset ? queue[(index + offset + queue.length) % queue.length] : undefined
+  }
+
+  function startHeart() {
+    // The server answers with an auth expiry; the player notice is the feedback for this button.
+    if (!authenticated.value) {
+      playerError.value = '请先登录网易云'
+      return
+    }
+    return act({ type: 'heart' })
   }
 
   async function act(action: Exclude<PlayerAction, Control>, song?: Song) {
@@ -530,7 +542,7 @@ export const useMusic = defineStore('music', () => {
     preferences, session, playback, pendingSong, position, tickPlayback, currentSongId, playingSongId, playlists, playerError, accountError, libraryError,
     playlistSubscriptions, pendingPlaylistIds, playlistError, isPlaylistSubscribed, setPlaylistSubscribed,
     liked, likeError, likesRevision, playerBusy, accountBusy, authenticated, needsAuthorization, expire, setPreference, setSoundQuality, loadPreferences,
-    readPage, loadPage, readDiscoverPlaylists, loadDiscoverPlaylists, loadLyrics, loadChorus, loadPlaylists, loadLikes, setLiked, refreshSession, connect, disconnect, readPlayback, syncDesktopPlayback, disconnectDesktopPlayback, act, seekTo,
+    readPage, loadPage, readDiscoverPlaylists, loadDiscoverPlaylists, loadLyrics, loadChorus, loadPlaylists, loadLikes, setLiked, refreshSession, connect, disconnect, readPlayback, syncDesktopPlayback, disconnectDesktopPlayback, act, startHeart, seekTo,
     background, backgroundBusy, backgroundError, loadBackground, uploadBackground, clearBackground,
   }
 })

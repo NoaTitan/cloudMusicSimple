@@ -5,7 +5,7 @@ import { emptyPlayback, normalizeChorus, parseSoundQuality, playbackPosition, pr
 import { CommunityMusic, communitySong, communitySource, likeParams, playlistItem, sessionCookie } from '../server/community.ts'
 import { playerHost, playerOrigin, playerPort, readAction, readPlaylistSubscription, readPreferencesBody, serveApi } from '../server/index.ts'
 import type { MpvEvent } from '../server/mpv.ts'
-import { NetworkPlayer } from '../server/network-player.ts'
+import { heartQueueLimit, NetworkPlayer } from '../server/network-player.ts'
 import { playableTracks, PlayOrder, ServiceError } from '../server/player.ts'
 import { mergeSettings, parseSettings } from '../server/settings-file.ts'
 import { defaultPreferences, preferencesKey, readPreferences } from '../src/preferences.ts'
@@ -628,6 +628,39 @@ test('reloading the current stream keeps the queue index and resume position', a
   )))
 })
 
+test('enqueue inserts the song so the next skip plays it', async () => {
+  const { player, catalog } = createPlayer(4)
+  await player.act({ type: 'play-all', ids: ids.slice(0, 3) }, catalog, true)
+  await player.act({ type: 'enqueue', ids: [ids[3]] }, catalog, true)
+  const queued = await player.poll(null)
+  assert.equal(queued.index, 0)
+  assert.equal(queued.song?.id, ids[0])
+  assert.deepEqual(queued.queue?.map(song => song.id), [ids[0], ids[3], ids[1], ids[2]])
+  assert.equal((await player.act({ type: 'next' }, catalog, true)).song?.id, ids[3])
+
+  await player.act({ type: 'enqueue', ids: [ids[2]] }, catalog, true)
+  const again = await player.poll(null)
+  assert.equal(again.song?.id, ids[3])
+  assert.equal(again.queue?.[again.index + 1]?.id, ids[2])
+  assert.equal((await player.act({ type: 'next' }, catalog, true)).song?.id, ids[2])
+})
+
+test('enqueue starts playback when nothing is queued', async () => {
+  const { player, catalog } = createPlayer(2)
+  const started = await player.act({ type: 'enqueue', ids: [ids[1]] }, catalog, true)
+  assert.equal(started.song?.id, ids[1])
+  assert.equal(started.index, 0)
+  assert.deepEqual(started.queue.map(song => song.id), [ids[1]])
+})
+
+test('enqueue is the next shuffle step', async context => {
+  context.mock.method(Math, 'random', () => 0)
+  const { player, catalog } = createPlayer(4, 'shuffle')
+  await player.act({ type: 'play-all', ids: ids.slice(0, 3) }, catalog, true)
+  await player.act({ type: 'enqueue', ids: [ids[3]] }, catalog, true)
+  assert.equal((await player.act({ type: 'next' }, catalog, true)).song?.id, ids[3])
+})
+
 test('play-all truncates to the queue limit and enqueue refuses to grow past it', async () => {
   const { player, catalog } = createPlayer(4, 'loop', 2)
   const started = await player.act({ type: 'play-all', ids }, catalog, true)
@@ -716,6 +749,204 @@ test('selecting a queued track plays it and keeps the queue', async () => {
   assert.equal(ignored.song?.id, ids[3])
 })
 
+test('heart mode plays recommendations from the liked playlist and stops when another list plays', async t => {
+  let failRefill = false
+  const intelligence: Record<string, unknown>[] = []
+  const community = communityFixture(t, (name, options) => {
+    switch (name) {
+      case 'user_playlist':
+        return { playlist: [{ id: 8, specialType: 5, userId: 42 }] }
+      case 'playlist_detail':
+        return { playlist: { id: 8, trackIds: [{ id: 1, at: 1 }, { id: 6, at: 9 }] } }
+      case 'playmode_intelligence_list':
+        intelligence.push(options)
+        if (options.count === 5) {
+          if (failRefill) throw new ServiceError(502, 'UPSTREAM', '网易云请求暂时失败')
+          return {
+            data: [
+              { songInfo: { id: 6, name: '已有', ar: [{ name: '歌手' }], al: { name: '专辑' }, dt: 1000 } },
+              { songInfo: { id: 9, name: '续上', ar: [{ name: '歌手' }], al: { name: '专辑' }, dt: 1000 } },
+            ],
+          }
+        }
+        return {
+          data: [
+            { songInfo: { id: 6, name: '新的', ar: [{ name: '歌手' }], al: { name: '专辑' }, dt: 1000 } },
+            { id: 3, name: '下架', ar: [{ name: '歌手' }], al: { name: '专辑' }, dt: 2000, privilege: { st: -200 } },
+            { songInfo: { id: 6, name: '重复', ar: [{ name: '歌手' }], al: { name: '专辑' }, dt: 1000 } },
+            ...Array.from({ length: 12 }, (_, index) => ({
+              songInfo: { id: 10 + index, name: `推荐 ${index}`, ar: [{ name: '歌手' }], al: { name: '专辑' }, dt: 1000 },
+            })),
+          ],
+        }
+      case 'song_detail':
+        return { songs: String(options.ids).split(',').map(id => ({ id, name: `曲目 ${id}` })) }
+      default:
+        assert.fail(`Unexpected upstream endpoint: ${name}`)
+    }
+  })
+  const internals = community as unknown as {
+    heart?: { playlistId: string; startId: string }
+    extendHeart(): Promise<Song[]>
+    player: {
+      act(action: { ids?: string[] }, catalog: Map<string, Song>): Promise<unknown>
+      poll(version: string | null): Promise<{ heart: boolean }>
+      queueIds(): string[]
+      currentTrackId(): string | undefined
+    }
+  }
+  let played: string[] = []
+  t.mock.method(internals.player, 'act', async (action: { ids?: string[] }, catalog: Map<string, Song>) => {
+    played = action.ids ?? []
+    assert.equal(catalog.has('6'), true)
+    assert.equal(catalog.has('3'), false)
+    return { ok: true }
+  })
+
+  await community.act({ type: 'heart' }, true)
+  assert.deepEqual(played, ['6', ...Array.from({ length: 9 }, (_, index) => String(10 + index))])
+  assert.deepEqual(internals.heart, { playlistId: '8', startId: '6' })
+  assert.equal((await internals.player.poll(null)).heart, true)
+  assert.deepEqual(intelligence[0], { id: '6', pid: '8', sid: '6', count: 10 })
+
+  t.mock.method(internals.player, 'queueIds', () => ['6'])
+  t.mock.method(internals.player, 'currentTrackId', () => '6')
+  assert.deepEqual((await internals.extendHeart()).map(song => song.id), ['9'])
+  failRefill = true
+  assert.deepEqual(await internals.extendHeart(), [])
+
+  await community.act({ type: 'play-all', ids: ['1'] }, false)
+  assert.equal(internals.heart, undefined)
+  assert.equal((await internals.player.poll(null)).heart, false)
+  assert.deepEqual(await internals.extendHeart(), [])
+})
+
+test('heart mode seeds from the current song and rejects an empty liked playlist', async t => {
+  const intelligence: Record<string, unknown>[] = []
+  const community = communityFixture(t, (name, options) => {
+    if (name === 'user_playlist') return { playlist: [{ id: 8, specialType: 5, creator: { userId: 42 } }] }
+    if (name === 'playlist_detail') return { playlist: { trackIds: [{ id: 4, at: 2 }] } }
+    assert.equal(name, 'playmode_intelligence_list')
+    intelligence.push(options)
+    return { data: [{ songInfo: { id: 2, name: '正在听', ar: [{ name: '歌手' }], al: { name: '专辑' }, dt: 1000 } }] }
+  })
+  const internals = community as unknown as {
+    heart?: { startId: string }
+    player: { act(): Promise<unknown>; currentTrackId(): string | undefined }
+  }
+  t.mock.method(internals.player, 'currentTrackId', () => '2')
+  t.mock.method(internals.player, 'act', async () => ({ ok: true }))
+  await community.act({ type: 'heart' }, false)
+  assert.equal(internals.heart?.startId, '2')
+  assert.deepEqual(intelligence[0], { id: '2', pid: '8', sid: '2', count: 10 })
+
+  const empty = communityFixture(t, name => {
+    if (name === 'user_playlist') return { playlist: [{ id: 8, specialType: 5, userId: 42 }] }
+    assert.equal(name, 'playlist_detail')
+    return { playlist: { trackIds: [] } }
+  })
+  const emptyPlayer = empty as unknown as { player: { act(): Promise<unknown> } }
+  let started = false
+  t.mock.method(emptyPlayer.player, 'act', async () => { started = true; return { ok: true } })
+  await assert.rejects(
+    () => empty.act({ type: 'heart' }, true),
+    (error: unknown) => error instanceof ServiceError && error.code === 'NO_AUDIO' && !started,
+  )
+})
+
+test('heart mode appends a recommendation instead of wrapping to the first track', async () => {
+  const { player, catalog, emit } = createPlayer(2)
+  const extra: Song = { ...songs[0], id: 'song-extra', title: '续上' }
+  let calls = 0
+  player.setHeart(true)
+  player.setExtender(async () => {
+    calls += 1
+    return [extra]
+  })
+  await player.act({ type: 'play-all', ids: ids.slice(0, 2) }, catalog, true)
+  emit({ event: 'file-loaded' })
+  emit({ event: 'end-file', reason: 'eof' })
+  const middle = await player.act({ type: 'pause' }, catalog, true)
+  assert.equal(middle.song?.id, ids[1])
+  assert.deepEqual(middle.queue.map(song => song.id), [...ids.slice(0, 2), extra.id])
+  assert.equal(middle.heart, true)
+
+  emit({ event: 'end-file', reason: 'eof' })
+  const continued = await player.act({ type: 'pause' }, catalog, true)
+  assert.equal(continued.song?.id, extra.id)
+  assert.equal(calls, 2)
+})
+
+test('heart mode stays on the current track at the queue head and ignores single repeat', async () => {
+  const { player, catalog, emit } = createPlayer(2, 'repeat-one')
+  let calls = 0
+  player.setHeart(true)
+  player.setExtender(async () => { calls += 1; return [] })
+  await player.act({ type: 'play-all', ids: ids.slice(0, 2) }, catalog, true)
+  const stayed = await player.act({ type: 'previous' }, catalog, true)
+  assert.equal(stayed.song?.id, ids[0])
+  assert.equal(stayed.index, 0)
+  emit({ event: 'file-loaded' })
+  emit({ event: 'end-file', reason: 'eof' })
+  const repeated = await player.act({ type: 'pause' }, catalog, true)
+  assert.equal(repeated.song?.id, ids[0])
+  assert.equal(calls, 0)
+})
+
+test('a failed heart refill still moves to the next queued track', async () => {
+  const { player, catalog } = createPlayer(2)
+  player.setHeart(true)
+  player.setExtender(async () => { throw new Error('upstream') })
+  await player.act({ type: 'play-all', ids: ids.slice(0, 2) }, catalog, true)
+  const next = await player.act({ type: 'next' }, catalog, true)
+  assert.equal(next.song?.id, ids[1])
+  assert.deepEqual(next.queue.map(song => song.id), ids.slice(0, 2))
+})
+
+test('heart mode drops tracks already heard when the window is full and then asks for more', async () => {
+  const windowSongs: Song[] = Array.from({ length: heartQueueLimit }, (_, index) => ({
+    id: String(index + 1),
+    title: `曲目 ${index + 1}`,
+    artist: '歌手',
+    album: '专辑',
+    duration: 30,
+    availability: 'available',
+  }))
+  const extra: Song = { ...windowSongs[0], id: 'next', title: '续上' }
+  const catalog = new Map([...windowSongs, extra].map(song => [song.id, song]))
+  const player = new NetworkPlayer(
+    async () => ({ url: 'https://m701.music.126.net/fixture.mp3' }),
+    () => ({
+      started: true,
+      async send() {},
+      close() {},
+    }),
+  )
+  let seen = 0
+  player.setHeart(true)
+  player.setExtender(async () => {
+    seen = player.queueIds().length
+    return [extra]
+  })
+  await player.act({ type: 'play-all', ids: windowSongs.map(song => song.id) }, catalog, true)
+  await player.act({ type: 'select', index: heartQueueLimit - 3 }, catalog, true)
+  const advanced = await player.act({ type: 'next' }, catalog, true)
+  assert.equal(seen, 3)
+  assert.deepEqual(advanced.queue.map(song => song.id), [
+    String(heartQueueLimit - 2),
+    String(heartQueueLimit - 1),
+    String(heartQueueLimit),
+    extra.id,
+  ])
+  assert.equal(advanced.index, 1)
+  assert.equal(advanced.song?.id, String(heartQueueLimit - 1))
+  assert.equal(advanced.heart, true)
+  assert.equal((await player.act({ type: 'previous' }, catalog, true)).index, 0)
+  const head = await player.act({ type: 'previous' }, catalog, true)
+  assert.equal(head.index, 0)
+  assert.equal(head.song?.id, String(heartQueueLimit - 2))
+})
+
 test('playback requests accept whole lists and queue positions, and reject malformed ones', async () => {
   const request = (value: unknown) => ({
     async *[Symbol.asyncIterator]() { yield JSON.stringify(value) },
@@ -725,6 +956,7 @@ test('playback requests accept whole lists and queue positions, and reject malfo
   assert.deepEqual(await readAction(request({ type: 'play-all', ids: ['1'] })), { type: 'play-all', ids: ['1'] })
   assert.deepEqual(await readAction(request({ type: 'select', index: 2 })), { type: 'select', index: 2 })
   assert.deepEqual(await readAction(request({ type: 'mode', mode: 'repeat-one' })), { type: 'mode', mode: 'repeat-one' })
+  assert.deepEqual(await readAction(request({ type: 'heart' })), { type: 'heart' })
   await assert.rejects(readAction(request({ type: 'play', ids: ['1'], start: 7 })), invalid)
   await assert.rejects(readAction(request({ type: 'play', ids: [] })), invalid)
   await assert.rejects(readAction(request({ type: 'enqueue', ids: ['1'], start: '1' })), invalid)

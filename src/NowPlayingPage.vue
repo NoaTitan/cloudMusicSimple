@@ -335,6 +335,6 @@ onBeforeUnmount(() => {
 .lyrics-virtual li { position: absolute; left: 4%; right: 4%; box-sizing: border-box; margin: 0; }
 .lyrics-viewport:focus-visible { outline: 2px solid rgba(255, 255, 255, .65); outline-offset: -2px; }
 /* Float the action outside the lyric mask so it stays legible without moving the reader's lines. */
-.return-lyric { position: absolute; align-self: center; bottom: 0; padding: 6px 14px; border: 1px solid rgba(255, 255, 255, .3); border-radius: 20px; background: #303033; color: #fff; font-size: 13px; }
+.return-lyric { position: absolute; align-self: center; bottom: 0; padding: 6px 14px; border: 1px solid rgba(255, 255, 255, .3); border-radius: var(--radius-panel); background: #303033; color: #fff; font-size: 13px; }
 .return-lyric:hover { background: #424247; }
 </style>

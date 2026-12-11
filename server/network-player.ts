@@ -4,6 +4,10 @@ import { emptyPlayback, maxQueueLength } from '../shared/music.ts'
 import { Mpv, type MpvEvent } from './mpv.ts'
 import { playableTracks, PlayOrder, ServiceError, startIndex } from './player.ts'
 
+/** Heart mode keeps asking NetEase for songs, so the live queue stays a sliding window. */
+export const heartQueueLimit = 200
+const heartRefillLead = 3
+
 export interface SoundSource {
   url: string
   trial?: { start: number; end: number }
@@ -26,6 +30,8 @@ export class NetworkPlayer {
   private mpv: PlayerTransport
   private order: PlayOrder
   private readonly queueLimit: number
+  private heart = false
+  private extend?: () => Promise<Song[]>
 
   constructor(
     resolveSource: (id: string) => Promise<SoundSource>,
@@ -43,6 +49,20 @@ export class NetworkPlayer {
   setPlayMode(mode: PlayMode) {
     this.order.setMode(mode, this.state.index)
     this.apply({ mode })
+  }
+
+  /** Heart mode refills through this callback; it runs inside the player lock. */
+  setExtender(extend: () => Promise<Song[]>) {
+    this.extend = extend
+  }
+
+  setHeart(active: boolean) {
+    this.heart = active
+    if (this.state.heart !== active) this.apply({ heart: active })
+  }
+
+  currentTrackId() {
+    return this.state.song?.id
   }
 
   /** IDs that must remain in the community catalog while the queue is active. */
@@ -64,6 +84,9 @@ export class NetworkPlayer {
       const change = this.playbackChange
       void this.run(async () => {
         if (change !== this.playbackChange) return
+        await this.maybeExtend()
+        // Logout or a failed session can reset the player while a refill is in flight.
+        if (change !== this.playbackChange) return
         const next = this.order.naturalAdvance(this.state.index)
         if (next >= 0) await this.play(this.state.queue, next)
         else this.apply({ playing: false, buffering: false, position: this.state.duration })
@@ -81,6 +104,7 @@ export class NetworkPlayer {
   reset() {
     ++this.playbackChange
     this.mpv.close()
+    this.heart = false
     this.state = { ...emptyPlayback(), mode: this.order.current, queueVersion: randomUUID() }
     this.order.reset(0)
     this.source = undefined
@@ -90,6 +114,38 @@ export class NetworkPlayer {
     const request = this.tail.then(job)
     this.tail = request.catch(() => undefined)
     return request
+  }
+
+  /**
+   * Ask for more heart-mode songs before the order wraps.
+   * At the window cap, drop tracks already heard so the request can continue.
+   */
+  private async maybeExtend() {
+    if (!this.heart || !this.extend || this.order.current === 'repeat-one') return
+    const index = this.state.index
+    if (index < 0 || this.order.remainingAhead(index) > heartRefillLead) return
+    if (this.state.queue.length >= heartQueueLimit && index > 0) this.dropHeard(index)
+    const change = this.playbackChange
+    let added: Song[] = []
+    try { added = await this.extend() }
+    catch { added = [] }
+    if (change !== this.playbackChange || !added.length) return
+    const queued = new Set(this.state.queue.map(song => song.id))
+    const room = heartQueueLimit - this.state.queue.length
+    const songs = added.filter(song => !queued.has(song.id)).slice(0, room)
+    if (!songs.length) return
+    this.apply({ queue: [...this.state.queue, ...songs], queueVersion: randomUUID() })
+    this.order.append(songs.length)
+  }
+
+  /** Move the current song to the front and forget everything that already played. */
+  private dropHeard(index: number) {
+    if (index <= 0) return
+    const queue = this.state.queue.slice(index)
+    const mode = this.order.current
+    this.order.reset(queue.length)
+    if (mode === 'shuffle') this.order.setMode(mode, 0)
+    this.apply({ queue, index: 0, queueVersion: randomUUID() })
   }
 
   private async play(queue: Song[], index: number) {
@@ -105,7 +161,8 @@ export class NetworkPlayer {
       song: source.trial ? { ...song, availability: 'preview' } : song,
       // Store the version with its queue so async samples cannot mix versions and data.
       queueVersion: queue === this.state.queue ? this.state.queueVersion : randomUUID(),
-      queue, index, position: 0, duration, mode: this.order.current, playing: true, buffering: true, sampledAt: Date.now(),
+      queue, index, position: 0, duration, mode: this.order.current, heart: this.heart,
+      playing: true, buffering: true, sampledAt: Date.now(),
     }
     try {
       await this.mpv.send(['loadfile', source.url, 'replace', -1, options])
@@ -207,8 +264,20 @@ export class NetworkPlayer {
           if (this.state.queue.length + added.length > this.queueLimit) {
             throw new ServiceError(413, 'QUEUE_FULL', `播放队列最多 ${this.queueLimit} 首，请先清空或更换列表`)
           }
-          this.apply({ queue: [...this.state.queue, ...added], queueVersion: randomUUID() })
-          this.order.append(added.length)
+          const index = this.state.index
+          // Nothing is playing yet, so the added track is the one that should start.
+          if (index < 0 || !this.state.queue.length) {
+            this.order.reset(added.length)
+            await this.play(added, 0)
+            break
+          }
+          // Play-next sits directly after the current track, ahead of anything already queued.
+          const at = index + 1
+          this.order.insertAfter(index, added.length)
+          this.apply({
+            queue: [...this.state.queue.slice(0, at), ...added, ...this.state.queue.slice(at)],
+            queueVersion: randomUUID(),
+          })
           break
         }
         case 'select': {
@@ -216,11 +285,16 @@ export class NetworkPlayer {
           break
         }
         case 'next': {
+          const change = this.playbackChange
+          await this.maybeExtend()
+          if (change !== this.playbackChange) break
           const next = this.order.advance(this.state.index)
           if (next >= 0) await this.play(this.state.queue, next)
           break
         }
         case 'previous': {
+          // The played prefix has been discarded, so wrapping would open an unplayed recommendation.
+          if (this.heart && this.state.index <= 0) break
           const previous = this.order.rewind(this.state.index)
           if (previous >= 0) await this.play(this.state.queue, previous)
           break

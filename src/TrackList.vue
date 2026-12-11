@@ -86,7 +86,7 @@ function playFrom(song: Song) {
         <div class="track-actions" role="cell">
           <button class="icon-button row-play" tabindex="-1" :aria-label="'开始播放 ' + song.title" :disabled="song.availability === 'unavailable'" @click="playFrom(song)"><Play :size="16" /></button>
           <button v-if="store.authenticated" class="icon-button like-button" :aria-pressed="store.liked.has(song.id)" :aria-label="(store.liked.has(song.id) ? '取消喜欢 ' : '喜欢 ') + song.title" @click="store.setLiked(song.id, !store.liked.has(song.id))"><Heart :size="16" :fill="store.liked.has(song.id) ? 'currentColor' : 'none'" /></button>
-          <button class="icon-button" :aria-label="'加入队列 ' + song.title" :disabled="song.availability === 'unavailable'" @click="store.act({ type: 'enqueue', ids: [song.id] })"><ListPlus :size="16" /></button>
+          <button class="icon-button" :aria-label="'下一首播放 ' + song.title" title="下一首播放" :disabled="song.availability === 'unavailable'" @click="store.act({ type: 'enqueue', ids: [song.id] })"><ListPlus :size="16" /></button>
         </div>
       </div>
       <div v-if="virtual" :style="{ height: (songs.length - finish) * rowHeight + 'px' }" aria-hidden="true"></div>

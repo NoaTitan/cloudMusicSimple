@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { CalendarDays, ChevronDown, CircleUserRound, Compass, Heart, LibraryBig, LogIn, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Settings2, X } from 'lucide-vue-next'
+import { CalendarDays, ChevronDown, CircleUserRound, Compass, Heart, HeartPulse, LibraryBig, LogIn, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Settings2, X } from 'lucide-vue-next'
 // The interface logo is a small copy; the full size icon stays in the installer and the tray.
 import appIcon from '../assets/brand-logo.png'
 import PlayerBar from './PlayerBar.vue'
@@ -31,6 +31,7 @@ const backgroundInput = ref<HTMLInputElement>()
 const shell = ref<HTMLElement>()
 const veil = computed(() => Math.min(80, Math.max(0, store.preferences.backgroundVeil)) / 100)
 const label = computed(() => store.session.profile?.name ?? '网易云账号')
+const heartLabel = computed(() => store.playback.heart ? '心动模式 on' : '心动模式')
 const immersive = computed(() => route.name === 'now-playing')
 const shellStyle = computed(() => {
   const cover = store.pendingSong ?? store.playback.song
@@ -283,6 +284,7 @@ onBeforeUnmount(() => {
       <nav aria-label="音乐导航">
         <span class="nav-label">音乐</span>
         <RouterLink class="nav-link" to="/daily" aria-label="每日推荐" title="每日推荐"><CalendarDays :size="19" /><span class="nav-text">每日推荐</span></RouterLink>
+        <button class="nav-link" :class="{ 'heart-active': store.playback.heart }" type="button" :aria-label="heartLabel" :title="heartLabel" :aria-pressed="store.playback.heart" @click="store.startHeart()"><HeartPulse :size="19" /><span class="nav-text">{{ heartLabel }}</span></button>
         <RouterLink class="nav-link" to="/discover" aria-label="发现歌单" title="发现歌单"><Compass :size="19" /><span class="nav-text">发现歌单</span></RouterLink>
         <RouterLink class="nav-link" to="/favorites" aria-label="我喜欢的音乐" title="我喜欢的音乐"><Heart :size="19" /><span class="nav-text">我喜欢的音乐</span></RouterLink>
 
@@ -312,6 +314,7 @@ onBeforeUnmount(() => {
           <span class="avatar"><img v-if="store.session.profile?.avatar" :src="store.session.profile.avatar" alt="" /><CircleUserRound v-else :size="18" /></span>
           <span>{{ label }}</span><ChevronDown :size="14" />
         </button>
+        <Transition name="panel-down">
         <div v-if="accountOpen" ref="accountPanel" class="account-panel glass" role="region" aria-label="账号与设置" tabindex="-1">
           <div class="account-title"><Settings2 :size="18" /><strong>账号与设置</strong></div>
           <p class="account-status" role="status">{{ store.session.status === 'ready' ? '已连接网易云音乐' : store.accountBusy ? '正在生成二维码…' : qrImage ? '请用手机网易云音乐 App 扫描下方二维码' : store.session.status === 'authorizing' || store.session.status === 'expired' ? '授权已过期，请重新生成二维码' : '扫码连接你的网易云账号' }}</p>
@@ -337,6 +340,7 @@ onBeforeUnmount(() => {
           <label v-if="store.background" class="setting"><span>背景遮罩</span><input type="range" min="0" max="80" step="5" :value="store.preferences.backgroundVeil" :style="{ '--range-ratio': String(store.preferences.backgroundVeil / 80) }" @input="store.setPreference('backgroundVeil', Number(($event.target as HTMLInputElement).value))" /></label>
           <p v-if="store.backgroundError" class="account-error" role="alert">{{ store.backgroundError }}</p>
         </div>
+        </Transition>
       </header>
       <main id="main" tabindex="0" @scroll.passive="updateScrolledBackdrop"><RouterView @request-login="openLogin" /></main>
     </div>
