@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Bookmark, BookmarkCheck, Compass, Disc3, ListMusic, LoaderCircle, RotateCcw } from 'lucide-vue-next'
 import CoverArt from './CoverArt.vue'
-import { ApiError, useMusic } from './store'
+import { ApiError } from './api'
+import { useMusic } from './store'
 import type { Playlist, PlaylistRecommendations } from '../shared/music'
 
 const store = useMusic()

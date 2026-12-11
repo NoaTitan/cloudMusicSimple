@@ -140,7 +140,6 @@ assets/     应用图标
 | [Pinia](https://github.com/vuejs/pinia) | 状态管理 | MIT |
 | [lucide-vue-next](https://github.com/lucide-icons/lucide) | 图标 | ISC |
 | [qrcode](https://github.com/soldair/node-qrcode) | 生成登录二维码 | MIT |
-| [@neteasecloudmusicapienhanced/api](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced) | 网易云音乐社区接口 | MIT |
 | [mpv](https://mpv.io/) | 音频播放（IPC 管道） | GPL-2.0-or-later |
 | [Electron](https://github.com/electron/electron) | 桌面外壳（仅桌面版） | MIT |
 

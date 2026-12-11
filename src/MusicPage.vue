@@ -4,7 +4,8 @@ import { useRoute } from 'vue-router'
 import { Bookmark, BookmarkCheck, Disc3, Heart, ListMusic, LoaderCircle, Play, RotateCcw, Search } from 'lucide-vue-next'
 import CoverArt from './CoverArt.vue'
 import TrackList from './TrackList.vue'
-import { ApiError, useMusic } from './store'
+import { ApiError } from './api'
+import { useMusic } from './store'
 import type { PlaylistDetail, TrackList as Tracks } from '../shared/music'
 
 const route = useRoute()

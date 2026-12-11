@@ -1,71 +1,17 @@
-import { createRequire } from 'node:module'
-import QRCode from 'qrcode'
 import { defaultSoundQuality, normalizeChorus, type PlayerAction, type PlayMode, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Session, type Song, type SoundQuality, type TrackList } from '../shared/music.ts'
 import { normalizeLyrics } from '../shared/lyrics.ts'
+import { callNeteaseEndpoint, type NeteaseResult } from './netease-client.ts'
 import { NetworkPlayer, type SoundSource } from './network-player.ts'
 import { ServiceError } from './player.ts'
 import { communitySessionFile } from './session-file.ts'
 
 type Json = Record<string, unknown>
-type Result = { body?: unknown; cookie?: string[] }
-type Request = (options: Json) => Promise<Result>
+type Result = NeteaseResult
 const record = (data: unknown): Json => data && typeof data === 'object' && !Array.isArray(data) ? data as Json : {}
 const list = (data: unknown) => Array.isArray(data) ? data as unknown[] : []
 const string = (data: unknown) => typeof data === 'string' ? data : undefined
 const number = (data: unknown) => typeof data === 'number' && Number.isFinite(data) ? data : undefined
 const idOf = (data: unknown) => /^(?!0$)\d{1,20}$/.test(String(data)) ? String(data) : undefined
-const require = createRequire(import.meta.url)
-const apiPackage = '@neteasecloudmusicapienhanced/api'
-type RawRequest = (...args: unknown[]) => Promise<unknown>
-const modules = new Map<string, Request>()
-let request: RawRequest | undefined
-let packageModules: Record<string, Request> | undefined
-
-/** The package reads these flags while it builds its request helper. */
-function prepareEnvironment() {
-  process.env.ENABLE_GENERAL_UNBLOCK = 'false'
-  process.env.ENABLE_PROXY = 'false'
-  process.env.ENABLE_RANDOM_CN_IP = 'false'
-  process.env.DOTENV_CONFIG_QUIET = 'true'
-}
-
-/**
- * Load one endpoint module directly.
- * The package entry point requires all 449 endpoints and an express server
- * before it returns anything, which costs about a second on a cold start;
- * only the endpoints this app calls are loaded here.
- */
-function directModule(name: string): Request | undefined {
-  const cached = modules.get(name)
-  if (cached) return cached
-  try {
-    prepareEnvironment()
-    const { cookieToJson } = require(apiPackage + '/util/index.js') as { cookieToJson: (cookie: string) => Json }
-    request ??= require(apiPackage + '/util/request.js') as RawRequest
-    const endpoint = require(apiPackage + '/module/' + name + '.js') as (data: Json, send: RawRequest) => Promise<Result>
-    const wrapper: Request = async data => {
-      const cookie = typeof data.cookie === 'string' ? cookieToJson(data.cookie) : data.cookie ?? {}
-      return endpoint({ ...data, cookie }, (...args: unknown[]) => request!(...args))
-    }
-    modules.set(name, wrapper)
-    return wrapper
-  } catch { return undefined }
-}
-
-/** Fall back to the package entry point when an endpoint is not a plain module. */
-function packageModule(name: string): Request {
-  if (!packageModules) {
-    prepareEnvironment()
-    packageModules = require(apiPackage) as Record<string, Request>
-  }
-  const endpoint = packageModules[name]
-  if (!endpoint) throw new ServiceError(502, 'UPSTREAM', '网易云接口暂时不可用')
-  return endpoint
-}
-
-function getModule(name: string): Request {
-  return directModule(name) ?? packageModule(name)
-}
 
 function mediaUrl(value: unknown, audio = false) {
   try {
@@ -181,10 +127,10 @@ export class CommunityMusic {
   }
 
   private async call(name: string, options: Json = {}, cookie = this.cookie) {
-    const endpoint = getModule(name)
     try {
-      return await endpoint({ ...options, cookie, randomCNIP: false })
+      return await callNeteaseEndpoint(name, { ...options, cookie })
     } catch (error) {
+      if (error instanceof ServiceError) throw error
       const code = record(record(error).body).code
       throw errorFor(code)
     }
@@ -254,6 +200,11 @@ export class CommunityMusic {
     return this.checking
   }
 
+  /** Preload and validate the saved session during startup so the first UI check reuses the in-flight promise. */
+  async warmupSession(): Promise<void> {
+    await this.session().catch(() => undefined)
+  }
+
   private async check(): Promise<Session> {
     await this.restore()
     if (this.cookie) {
@@ -304,6 +255,8 @@ export class CommunityMusic {
     const code = record(record((await this.call('login_qr_create', { key }, '')).body).data)
     const url = string(code.qrurl)
     if (!url || !/^https:\/\/music\.163\.com\/login\?/.test(url)) throw errorFor(undefined)
+    // QR rendering is only needed when authorizing; lazy-load to keep cold startup lean.
+    const { default: QRCode } = await import('qrcode')
     const image = await QRCode.toDataURL(url, { errorCorrectionLevel: 'M', width: 256, margin: 4 })
     if (generation !== this.generation) return { status: 'signed-out' }
     this.qr = { key, authorization: { image, expiresAt: Date.now() + 2 * 60 * 1000 } }

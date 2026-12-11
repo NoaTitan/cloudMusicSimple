@@ -5,7 +5,8 @@ import { ChevronLeft, Languages, Music2 } from 'lucide-vue-next'
 import { activeLineIndex } from '../shared/lyrics'
 import { prefersReducedMotion, type Lyrics } from '../shared/music'
 import { useScrollFollow } from './scroll-follow'
-import { ApiError, useMusic } from './store'
+import { ApiError } from './api'
+import { useMusic } from './store'
 
 const store = useMusic()
 const router = useRouter()

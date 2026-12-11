@@ -60,6 +60,12 @@ export async function warmupPlayer() {
   await community.warmup()
 }
 
+/** Preload and verify the saved session while the window initializes so the first UI check completes sooner. */
+export async function warmupSession() {
+  await settingsReady
+  await community.warmupSession()
+}
+
 // The desktop build hands over the native credential store; the Node server keeps DPAPI.
 export { setSessionProtector }
 

@@ -16,7 +16,7 @@ import {
 } from '../shared/music'
 import { PageCache } from './page-cache'
 import { preferencesKey, readPreferences } from './preferences'
-import { api } from './store'
+import { api } from './api'
 
 const playback = shallowRef<PlaybackSnapshot>({ ...emptyPlayback(), queueVersion: '' })
 const lyrics = shallowRef<Lyrics>()
