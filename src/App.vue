@@ -32,6 +32,11 @@ const backgroundInput = ref<HTMLInputElement>()
 const shell = ref<HTMLElement>()
 // The shell starts without glass blur and switches once the first paint is on screen.
 const booting = ref(true)
+// The blur fades in right after that first paint; the class lives only as long as the fade.
+const glassFade = ref(false)
+let glassFadeTimer: number | undefined
+// Slightly longer than the .2s fade in style.css, so the animation is never cut short.
+const glassFadeMs = 250
 const veil = computed(() => Math.min(80, Math.max(0, store.preferences.backgroundVeil)) / 100)
 const label = computed(() => store.session.profile?.name ?? '网易云账号')
 const heartLabel = computed(() => store.playback.heart ? '心动模式 on' : '心动模式')
@@ -253,6 +258,8 @@ onMounted(() => {
   // Two frames put the boot class removal after the frame the window actually shows.
   afterFirstFrame(() => {
     booting.value = false
+    glassFade.value = true
+    glassFadeTimer = window.setTimeout(() => { glassFade.value = false }, glassFadeMs)
     mark('first-frame')
     // The shell has painted; only the opening content still has to settle for the idle signal.
     markFirstFrame()
@@ -260,6 +267,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   store.disconnectDesktopPlayback()
+  window.clearTimeout(glassFadeTimer)
   unsubscribeWindowState?.()
   toneObserver?.disconnect()
   toneRequest = undefined
@@ -277,7 +285,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="shell" class="app-shell" :class="{ booting, 'performance-mode': store.preferences.performanceMode, 'desktop-shell': usesCustomTitleBar, 'mac-shell': macWindow, 'native-full-screen': macWindowState?.fullScreen, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.performanceMode ? 'dark' : 'light') : undefined" :style="shellStyle">
+  <div ref="shell" class="app-shell" :class="{ booting, 'glass-fade': glassFade, 'performance-mode': store.preferences.performanceMode, 'desktop-shell': usesCustomTitleBar, 'mac-shell': macWindow, 'native-full-screen': macWindowState?.fullScreen, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.performanceMode ? 'dark' : 'light') : undefined" :style="shellStyle">
     <TitleBar v-if="usesCustomTitleBar" />
     <div v-if="navOpen && !immersive" class="nav-scrim" @click="navOpen = false"></div>
     <aside v-if="!immersive" id="app-sidebar" class="sidebar glass" :class="{ 'nav-open': navOpen }" @transitionend.self="updateResizedSidebar">

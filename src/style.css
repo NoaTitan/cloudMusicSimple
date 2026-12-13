@@ -306,8 +306,15 @@ img { display: block; max-width: 100%; }
  * filter and gain it one frame later. Background and shadow stay, which keeps the layout identical.
  */
 .booting .glass { backdrop-filter: none; }
-/* Chromium animates the filter back in where it can; a hard switch is acceptable where it cannot. */
-.glass { transition: backdrop-filter .2s ease; }
+/*
+ * The blur fades in through an animation rather than a transition: a `.glass` transition rule
+ * replaces the `transition` list of every surface that animates its own properties, which is
+ * how the sidebar lost its width and padding animation. The shell carries `glass-fade` only
+ * while the fade runs, so surfaces mounted later are never animated and no panel animation is
+ * replaced.
+ */
+.app-shell.glass-fade .glass { animation: glass-fade-in .2s ease; }
+@keyframes glass-fade-in { from { backdrop-filter: none; } }
 /* Track lists are the largest glass surface; skip backdrop-filter to keep long scrolls cheap. */
 .track-table.glass, .empty-state.glass {
   border: .5px solid var(--line);
