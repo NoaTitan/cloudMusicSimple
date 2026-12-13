@@ -9,6 +9,7 @@ import SidebarPlaylists from './SidebarPlaylists.vue'
 import TitleBar from './TitleBar.vue'
 import type { DesktopWindowState } from './desktop-window'
 import { coverBackdrop } from './artwork-url'
+import { afterFirstFrame, mark, markFirstFrame } from './startup-trace'
 import { useMusic } from './store'
 import { accountTextSurfaces, applySurfaceTones, clearSurfaceTones, loadToneImage, mutationAffectsTones, type ToneImage } from './background-tone'
 
@@ -29,6 +30,8 @@ const accountButton = ref<HTMLButtonElement>()
 const accountPanel = ref<HTMLElement>()
 const backgroundInput = ref<HTMLInputElement>()
 const shell = ref<HTMLElement>()
+// The shell starts without glass blur and switches once the first paint is on screen.
+const booting = ref(true)
 const veil = computed(() => Math.min(80, Math.max(0, store.preferences.backgroundVeil)) / 100)
 const label = computed(() => store.session.profile?.name ?? '网易云账号')
 const heartLabel = computed(() => store.playback.heart ? '心动模式 on' : '心动模式')
@@ -247,6 +250,13 @@ onMounted(() => {
   syncVisibility()
   document.addEventListener('pointerdown', outside)
   document.addEventListener('keydown', onKey)
+  // Two frames put the boot class removal after the frame the window actually shows.
+  afterFirstFrame(() => {
+    booting.value = false
+    mark('first-frame')
+    // The shell has painted; only the opening content still has to settle for the idle signal.
+    markFirstFrame()
+  })
 })
 onBeforeUnmount(() => {
   store.disconnectDesktopPlayback()
@@ -267,7 +277,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="shell" class="app-shell" :class="{ 'performance-mode': store.preferences.performanceMode, 'desktop-shell': usesCustomTitleBar, 'mac-shell': macWindow, 'native-full-screen': macWindowState?.fullScreen, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.performanceMode ? 'dark' : 'light') : undefined" :style="shellStyle">
+  <div ref="shell" class="app-shell" :class="{ booting, 'performance-mode': store.preferences.performanceMode, 'desktop-shell': usesCustomTitleBar, 'mac-shell': macWindow, 'native-full-screen': macWindowState?.fullScreen, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.performanceMode ? 'dark' : 'light') : undefined" :style="shellStyle">
     <TitleBar v-if="usesCustomTitleBar" />
     <div v-if="navOpen && !immersive" class="nav-scrim" @click="navOpen = false"></div>
     <aside v-if="!immersive" id="app-sidebar" class="sidebar glass" :class="{ 'nav-open': navOpen }" @transitionend.self="updateResizedSidebar">

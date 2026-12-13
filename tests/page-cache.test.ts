@@ -77,6 +77,18 @@ test('entry and payload limits evict the least recently used pages', async () =>
   assert.equal(weighted.read('next')?.data.length, 2)
 })
 
+test('seeded pages are visible immediately, read as expired, and still trigger a refresh', async context => {
+  const cache = new PageCache<string>()
+  cache.seed('daily', 'cached')
+  assert.deepEqual(cache.read('daily'), { data: 'cached', fresh: false })
+  // A stale seed is exactly what the view shows while the real request is in flight.
+  let requests = 0
+  assert.equal(await cache.load('daily', async () => `fresh ${++requests}`), 'fresh 1')
+  assert.deepEqual(cache.read('daily'), { data: 'fresh 1', fresh: true })
+  context.mock.method(Date, 'now', () => 1000)
+  assert.deepEqual(cache.read('favorites'), undefined)
+})
+
 test('expired pages are released while the requested stale page remains a refresh fallback', async context => {
   let time = 1000
   context.mock.method(Date, 'now', () => time)

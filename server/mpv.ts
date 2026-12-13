@@ -1,4 +1,3 @@
-import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createConnection, type Socket } from 'node:net'
@@ -6,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { spawnPlayer, type PlayerSpawn } from './mpv-spawn.ts'
 import { ServiceError } from './player.ts'
 
 type CommandValue = string | number | boolean
@@ -26,15 +26,31 @@ function mpvExecutable() {
 }
 export type MpvEvent = { event: string; reason?: string }
 
+export interface MpvOptions {
+  /**
+   * Replaces the worker-thread spawn. Only tests use it, so the pipe handshake can be exercised
+   * without an installed mpv.
+   */
+  spawn?: (executable: string, args: string[]) => PlayerSpawn
+  /** Pause between pipe attempts; tests shorten it so the retry budget stays observable in milliseconds. */
+  pipeRetryDelayMs?: number
+}
+
 export class Mpv {
-  private child?: ChildProcess
+  private spawn?: PlayerSpawn
   private socket?: Socket
   private connecting?: Promise<Socket>
   private sequence = 0
   private pending = new Map<number, { timer: NodeJS.Timeout; finish: (response?: { error?: string; data?: unknown }) => void }>()
   private event: (event: MpvEvent) => void
+  private readonly createSpawn: (executable: string, args: string[]) => PlayerSpawn
+  private readonly pipeRetryDelayMs: number
 
-  constructor(event: (event: MpvEvent) => void) { this.event = event }
+  constructor(event: (event: MpvEvent) => void, options: MpvOptions = {}) {
+    this.event = event
+    this.createSpawn = options.spawn ?? spawnPlayer
+    this.pipeRetryDelayMs = options.pipeRetryDelayMs ?? 50
+  }
 
   get started() { return Boolean(this.socket) }
 
@@ -60,9 +76,10 @@ export class Mpv {
 
   close() {
     this.socket?.destroy()
-    this.child?.kill()
+    // The child lives on a worker thread, so it is stopped through its handle instead of a local kill.
+    this.spawn?.dispose()
     this.socket = undefined
-    this.child = undefined
+    this.spawn = undefined
     for (const request of this.pending.values()) request.finish()
   }
 
@@ -75,30 +92,41 @@ export class Mpv {
   private async start() {
     const name = 'CloudMusicSimple-' + randomUUID()
     const address = process.platform === 'win32' ? '\\\\.\\pipe\\' + name : join(tmpdir(), name)
-    const child = spawn(mpvExecutable(), [
+    // mpv is created on a worker thread: on Windows the cold `CreateProcessW` call blocks its
+    // caller for seconds while antivirus inspects the image, and that caller used to be the
+    // Electron main process, which froze the whole window right after it appeared.
+    const spawn = this.createSpawn(mpvExecutable(), [
       '--idle=yes', '--no-config', '--no-terminal', '--no-video', '--force-window=no', '--tls-verify=yes', '--volume=100',
       '--input-ipc-server=' + address,
-    ], { windowsHide: true, stdio: 'ignore' })
-    this.child = child
+    ])
+    this.spawn = spawn
     let ended = false
-    child.once('error', () => { ended = true })
-    child.once('exit', () => { ended = true })
+    spawn.onEnded(() => { ended = true })
 
-    for (let attempt = 0; attempt < 60 && !ended && this.child === child; attempt++) {
+    // The child is created on another thread, so its cost must not consume the pipe retries: on a
+    // cold machine that call alone takes seconds, and spending the retry budget while no process
+    // exists yet made the first play fail with "cannot start mpv". Waiting here restores the old
+    // order, where the retries only began once the process creation had returned.
+    await new Promise<void>(resolve => {
+      spawn.onStarted(() => resolve())
+      spawn.onEnded(() => resolve())
+    })
+
+    for (let attempt = 0; attempt < 60 && !ended && this.spawn === spawn; attempt++) {
       const socket = await new Promise<Socket | undefined>(resolve => {
         const candidate = createConnection(address)
         candidate.once('error', () => resolve(undefined))
         candidate.once('connect', () => resolve(candidate))
       })
       if (socket) {
-        if (this.child !== child) { socket.destroy(); break }
+        if (this.spawn !== spawn) { socket.destroy(); break }
         this.socket = socket
         this.listen(socket)
         return socket
       }
-      await delay(50)
+      await delay(this.pipeRetryDelayMs)
     }
-    if (this.child === child) this.close()
+    if (this.spawn === spawn) this.close()
     throw new ServiceError(503, 'PLAYER', '无法启动 mpv，请确认本机可运行便携播放器')
   }
 

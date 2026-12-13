@@ -5,6 +5,7 @@ import { Bookmark, BookmarkCheck, Disc3, Heart, ListMusic, LoaderCircle, Play, R
 import CoverArt from './CoverArt.vue'
 import TrackList from './TrackList.vue'
 import { ApiError } from './api'
+import { mark, markPageSettled } from './startup-trace'
 import { useMusic } from './store'
 import type { PlaylistDetail, TrackList as Tracks } from '../shared/music'
 
@@ -39,6 +40,8 @@ async function load(force = false) {
   loading.value = false
   if (!store.authenticated || !endpoint) {
     data.value = undefined
+    // Deliberately no settle here: on a cold start this runs before the session check returns,
+    // and the placeholder only becomes final once that check reports a non-ready status.
     return
   }
   const cached = store.readPage(endpoint)
@@ -49,10 +52,15 @@ async function load(force = false) {
     const loaded = await store.loadPage(endpoint, force)
     if (id !== request) return
     data.value = loaded
+    mark('page-loaded')
+    // The opening page is on screen, so it no longer competes with the player preload.
+    markPageSettled()
   } catch (error) {
     if (id !== request) return
     if (error instanceof ApiError && error.code === 'AUTH') store.expire()
     else failure.value = error instanceof Error ? error.message : '曲目加载失败'
+    // A failed page still counts as settled: the retry notice is what the user sees.
+    markPageSettled()
   } finally {
     if (id === request) loading.value = false
   }

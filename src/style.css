@@ -301,6 +301,13 @@ img { display: block; max-width: 100%; }
 .secondary-button.glass:not(:disabled):hover, .icon-button.glass:not(:disabled):hover { background-color: var(--hover); }
 /* A flush refresh control shares the list edge and cannot cast an outward shadow. */
 .refresh-button.glass { box-shadow: inset 0 0 0 .5px var(--line); }
+/*
+ * The first frame is the coldest point of a launch, so glass surfaces start without the backdrop
+ * filter and gain it one frame later. Background and shadow stay, which keeps the layout identical.
+ */
+.booting .glass { backdrop-filter: none; }
+/* Chromium animates the filter back in where it can; a hard switch is acceptable where it cannot. */
+.glass { transition: backdrop-filter .2s ease; }
 /* Track lists are the largest glass surface; skip backdrop-filter to keep long scrolls cheap. */
 .track-table.glass, .empty-state.glass {
   border: .5px solid var(--line);

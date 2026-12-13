@@ -1,6 +1,7 @@
 import { defaultSoundQuality, normalizeChorus, type PlayerAction, type PlayMode, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Session, type Song, type SoundQuality, type TrackList } from '../shared/music.ts'
 import { normalizeLyrics } from '../shared/lyrics.ts'
 import { callNeteaseEndpoint, type NeteaseResult } from './netease-client.ts'
+import type { LibraryCacheStore } from './library-cache.ts'
 import { NetworkPlayer, type SoundSource } from './network-player.ts'
 import { ServiceError } from './player.ts'
 import { communitySessionFile } from './session-file.ts'
@@ -121,9 +122,30 @@ export class CommunityMusic {
   private heart?: { playlistId: string; startId: string }
   private readonly heartStartCount = 10
   private readonly heartRefillCount = 5
+  /**
+   * Optional so tests and the plain browser build never touch the user's data directory by accident;
+   * the desktop server injects the shared instance.
+   */
+  private readonly cache?: LibraryCacheStore
 
-  constructor() {
+  constructor(cache?: LibraryCacheStore) {
+    this.cache = cache
     this.player.setExtender(() => this.extendHeart())
+  }
+
+  /**
+   * Cache writes are best effort and unordered with respect to the response, because the caller
+   * already has the fresh data and a slow disk must not delay the interface.
+   */
+  private async rememberLibrary(accountId: string, patch: Parameters<LibraryCacheStore['save']>[1]) {
+    if (!this.cache) return
+    try { await this.cache.save(accountId, patch) }
+    catch { /* A failed write only costs the next cold start its preview. */ }
+  }
+
+  private forgetLibrary() {
+    if (!this.cache) return
+    void this.cache.clear().catch(() => undefined)
   }
 
   private async call(name: string, options: Json = {}, cookie = this.cookie) {
@@ -164,6 +186,8 @@ export class CommunityMusic {
       const profile = record(info.profile)
       const id = idOf(profile.userId ?? record(info.account).id)
       if (!id) { await this.clearSession(true); throw errorFor(401) }
+      // A cached library belongs to one account; another account's data must never be shown.
+      if (this.account && this.account.id !== id) this.forgetLibrary()
       this.account = {
         id, checkedAt: Date.now(), profile: {
           name: string(profile.nickname) ?? '网易云账号', avatar: mediaUrl(profile.avatarUrl),
@@ -181,6 +205,8 @@ export class CommunityMusic {
 
   private resetSession(expired: boolean) {
     ++this.generation
+    // Signing out (or losing the session) makes the cached library unusable for the next launch.
+    this.forgetLibrary()
     this.cookie = ''
     this.account = undefined
     this.qr = undefined
@@ -198,6 +224,18 @@ export class CommunityMusic {
   session(): Promise<Session> {
     this.checking ??= this.check().finally(() => { this.checking = undefined })
     return this.checking
+  }
+
+  /**
+   * Read the cached library for the validated account without touching the network.
+   * The account id lives in the adapter rather than in the public session contract, and the
+   * renderer probe must still answer promptly when the session is gone or the file is unusable.
+   */
+  async startupCache() {
+    if (!this.cache) return null
+    try { await this.session() } catch { return null }
+    const accountId = this.account?.id
+    return accountId ? this.cache.load(accountId).catch(() => null) : null
   }
 
   /** Preload and validate the saved session during startup so the first UI check reuses the in-flight promise. */
@@ -340,10 +378,12 @@ export class CommunityMusic {
   }
 
   async daily() {
-    await this.requireAccount()
+    const account = await this.requireAccount()
     const result = await this.data('recommend_songs')
     const items = list(record(result.data).dailySongs ?? result.recommend)
-    return this.tracks(this.normalize(items, list(result.privileges)), items.length)
+    const tracks = this.tracks(this.normalize(items, list(result.privileges)), items.length)
+    void this.rememberLibrary(account.id, { daily: tracks })
+    return tracks
   }
 
   async search(keyword: string) {
@@ -355,7 +395,9 @@ export class CommunityMusic {
 
   async likedIds() {
     const account = await this.requireAccount()
-    return list((await this.data('likelist', { uid: account.id })).ids).map(idOf).filter((id): id is string => Boolean(id))
+    const ids = list((await this.data('likelist', { uid: account.id })).ids).map(idOf).filter((id): id is string => Boolean(id))
+    void this.rememberLibrary(account.id, { likedIds: ids })
+    return ids
   }
 
   /** Read the system playlist because the like-membership endpoint is unordered. */
@@ -507,7 +549,9 @@ export class CommunityMusic {
         if (item && (row.subscribed === true || (owner && owner !== account.id))) all.set(item.id, item)
       }
     }
-    return [...all.values()]
+    const playlists = [...all.values()]
+    void this.rememberLibrary(account.id, { playlists })
+    return playlists
   }
 
   async discoverPlaylists(): Promise<PlaylistRecommendations> {

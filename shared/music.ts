@@ -178,6 +178,110 @@ export interface PlaylistDetail extends TrackList {
   playlist: Playlist
 }
 
+/** Last-known library written by the desktop server so a cold start can paint before the network answers. */
+export interface LibraryCache {
+  accountId: string
+  savedAt: number
+  playlists: Playlist[]
+  likedIds: string[]
+  daily: TrackList | null
+}
+
+/** A week-old library is no longer a useful preview of today's recommendations. */
+export const libraryCacheMaxAgeMs = 7 * 24 * 60 * 60 * 1000
+
+// Matches the id shape the loopback API accepts, so a hand-edited file cannot smuggle another value.
+const cachedId = /^[\w-]{1,128}$/
+
+function cachedArtwork(value: unknown): Artwork | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const url = (value as { url?: unknown }).url
+  return typeof url === 'string' ? { url } : {}
+}
+
+function parseCachedSong(value: unknown): Song | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const song = value as Record<keyof Song, unknown>
+  if (typeof song.id !== 'string' || !cachedId.test(song.id)) return
+  if (typeof song.title !== 'string' || typeof song.artist !== 'string' || typeof song.album !== 'string') return
+  if (typeof song.duration !== 'number' || !Number.isFinite(song.duration) || song.duration < 0) return
+  if (song.availability !== 'available' && song.availability !== 'preview' && song.availability !== 'unavailable' && song.availability !== 'unknown') return
+  const artwork = cachedArtwork(song.artwork)
+  return {
+    id: song.id, title: song.title, artist: song.artist, album: song.album, duration: song.duration,
+    availability: song.availability,
+    ...(artwork ? { artwork } : {}),
+  }
+}
+
+function parseCachedPlaylist(value: unknown): Playlist | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const playlist = value as Record<keyof Playlist, unknown>
+  if (typeof playlist.id !== 'string' || !cachedId.test(playlist.id) || typeof playlist.title !== 'string') return
+  const artwork = cachedArtwork(playlist.artwork)
+  const count = playlist.count
+  const description = playlist.description
+  const subscribed = playlist.subscribed
+  // Optional fields are dropped rather than rejected when their stored type no longer matches.
+  return {
+    id: playlist.id, title: playlist.title,
+    ...(artwork ? { artwork } : {}),
+    ...(typeof count === 'number' && Number.isFinite(count) && count >= 0 ? { count } : {}),
+    ...(typeof description === 'string' ? { description } : {}),
+    ...(typeof subscribed === 'boolean' ? { subscribed } : {}),
+  }
+}
+
+function parseCachedTrackList(value: unknown): TrackList | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const list = value as { songs?: unknown; total?: unknown; incomplete?: unknown }
+  if (!Array.isArray(list.songs)) return
+  const songs: Song[] = []
+  for (const entry of list.songs) {
+    const song = parseCachedSong(entry)
+    // One malformed track would make the whole preview lie about its order and count.
+    if (!song) return
+    songs.push(song)
+  }
+  return {
+    songs,
+    incomplete: list.incomplete === true,
+    ...(typeof list.total === 'number' && Number.isFinite(list.total) && list.total >= songs.length ? { total: list.total } : {}),
+  }
+}
+
+/**
+ * Strict reader for the on-disk library cache.
+ * Anything that fails a type, id, or age check returns null so callers fall back to a normal load
+ * instead of showing a half-valid library.
+ */
+export function parseLibraryCache(value: unknown, now = Date.now(), maxAgeMs = libraryCacheMaxAgeMs): LibraryCache | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const stored = value as Record<string, unknown>
+  if (typeof stored.accountId !== 'string' || !cachedId.test(stored.accountId)) return null
+  const savedAt = stored.savedAt
+  if (typeof savedAt !== 'number' || !Number.isFinite(savedAt) || savedAt <= 0) return null
+  // A timestamp ahead of the clock means the file was written by a different time base, so it is unusable.
+  const age = now - savedAt
+  if (age > maxAgeMs || age < -maxAgeMs) return null
+  if (!Array.isArray(stored.playlists) || !Array.isArray(stored.likedIds)) return null
+  const playlists: Playlist[] = []
+  for (const entry of stored.playlists) {
+    const playlist = parseCachedPlaylist(entry)
+    if (!playlist) return null
+    playlists.push(playlist)
+  }
+  const likedIds: string[] = []
+  for (const entry of stored.likedIds) {
+    if (typeof entry !== 'string' || !cachedId.test(entry)) return null
+    likedIds.push(entry)
+  }
+  const daily = stored.daily == null ? null : parseCachedTrackList(stored.daily)
+  // A present but malformed daily list would silently drop today's tracks, so it invalidates the file.
+  if (stored.daily != null && !daily) return null
+  return { accountId: stored.accountId, savedAt, playlists, likedIds, daily: daily ?? null }
+}
+
 export interface PlaylistRecommendations {
   daily: Playlist[]
   personalized: Playlist[]

@@ -1,9 +1,10 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
-import { emptyPlayback, maxBackgroundBytes, mergePlaybackSnapshot, playbackPosition, type Lyrics, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Preferences, type Session, type Song, type SongChorus, type SoundQuality, type TrackList } from '../shared/music'
+import { emptyPlayback, maxBackgroundBytes, mergePlaybackSnapshot, playbackPosition, type LibraryCache, type Lyrics, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Preferences, type Session, type Song, type SongChorus, type SoundQuality, type TrackList } from '../shared/music'
 import { ApiError, api } from './api'
 import { PageCache } from './page-cache'
 import { defaultPreferences, preferencesKey, readPreferences } from './preferences'
+import { mark, markPageSettled, markSessionSettled } from './startup-trace'
 
 export { ApiError, api }
 
@@ -41,6 +42,8 @@ export const useMusic = defineStore('music', () => {
   const playingSongId = computed(() => playback.value.playing ? currentSongId.value : undefined)
   let revision = 0
   let sessionRevision = 0
+  // One cached library read per session; cleared whenever the session ends.
+  let libraryCacheSeeded = false
   let playbackRequest = false
   let unsubscribeDesktopPlayback: (() => void) | undefined
   let sessionRequest = false
@@ -140,6 +143,8 @@ export const useMusic = defineStore('music', () => {
 
   function expire() {
     revision++
+    // The cached library belonged to the session that just ended; seeding it again would show another account.
+    libraryCacheSeeded = false
     pages.clear()
     lyricPages.clear()
     chorusPages.clear()
@@ -191,6 +196,8 @@ export const useMusic = defineStore('music', () => {
       if (version === revision && mutation === playlistMutation) {
         playlists.value = items
         playlistSubscriptions.value.clear()
+        // Marks the real network round trip, which is what the cold-start probe measures.
+        mark('playlists-loaded')
       }
     } catch (error) {
       if (version !== revision) return
@@ -251,7 +258,11 @@ export const useMusic = defineStore('music', () => {
     const version = revision
     try {
       const result = await api<{ ids: string[] }>('likes')
-      if (version === revision) liked.value = new Set(result.ids)
+      if (version === revision) {
+        liked.value = new Set(result.ids)
+        // Its own mark: playlists and likes are separate requests with separate costs.
+        mark('likes-loaded')
+      }
     } catch (error) {
       if (version !== revision) return
       if (error instanceof ApiError && error.code === 'AUTH') expire()
@@ -283,6 +294,32 @@ export const useMusic = defineStore('music', () => {
     }
   }
 
+  /**
+   * Paint the library from the last run before the network answers.
+   * The daily page is written as an expired entry so the music page shows it and still refreshes,
+   * and a failed refresh keeps it instead of falling back to an empty list.
+   */
+  function seedLibraryCache(cache: LibraryCache) {
+    // One read per session; later refreshes must see the server's truth, not a stale local copy.
+    if (libraryCacheSeeded) return
+    libraryCacheSeeded = true
+    const version = revision
+    if (cache.playlists.length) playlists.value = cache.playlists
+    if (cache.likedIds.length) liked.value = new Set(cache.likedIds)
+    if (cache.daily?.songs.length) pages.seed('daily', cache.daily)
+    // A cache hit is not a network load, so it keeps its own name and cannot be mistaken for one.
+    if (version === revision) mark('library-cache-seeded')
+  }
+
+  /** Ask the desktop server for the previous run's library; the browser build simply has none. */
+  async function readLibraryCache() {
+    if (!authenticated.value) return
+    try {
+      const result = await api<{ cache: LibraryCache | null }>('startup-cache')
+      if (result.cache) seedLibraryCache(result.cache)
+    } catch { /* Without a cache the session load below still fills the same reactive state. */ }
+  }
+
   async function refreshSession() {
     if (sessionRequest || accountBusy.value) return
     sessionRequest = true
@@ -295,7 +332,21 @@ export const useMusic = defineStore('music', () => {
       if (wasReady && result.status !== 'ready') expire()
       else session.value = result
       accountError.value = ''
-      if (!wasReady && result.status === 'ready') await Promise.all([loadPlaylists(), loadLikes()])
+      // A signed-out launch has no library to wait for; the session check alone settles it.
+      if (result.status !== 'ready') {
+        // Without a session every page is already showing its final placeholder, so the opening
+        // route has nothing left to render. Settling both keeps the idle signal off the loading path.
+        markSessionSettled()
+        markPageSettled()
+      }
+      if (!wasReady && result.status === 'ready') {
+        mark('session-ready')
+        // Cache first, then the normal refresh: a failed network call keeps the cached library on screen.
+        await readLibraryCache()
+        // Each helper marks its own request and swallows its own failure, so the signal still settles offline.
+        await Promise.all([loadPlaylists(), loadLikes()])
+        markSessionSettled()
+      }
     } catch (error) {
       if (version === revision && request === sessionRevision) accountError.value = error instanceof Error ? error.message : '无法检查登录状态'
     } finally { sessionRequest = false }
