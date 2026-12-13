@@ -11,6 +11,7 @@ import type { DesktopWindowState } from './desktop-window'
 import { useOverlayGlass } from './overlay-glass'
 import { useNativeGlass } from './native-glass'
 import { coverBackdrop } from './artwork-url'
+import { afterFirstFrame, mark, markFirstFrame } from './startup-trace'
 import { useMusic } from './store'
 import { accountTextSurfaces, applySurfaceTones, clearSurfaceTones, loadToneImage, mutationAffectsTones, type ToneImage } from './background-tone'
 
@@ -32,6 +33,14 @@ const accountButton = ref<HTMLButtonElement>()
 const accountPanel = ref<HTMLElement>()
 const backgroundInput = ref<HTMLInputElement>()
 const shell = ref<HTMLElement>()
+// Only Windows and the browser fade CSS blur. The Mac shell uses AppKit or
+// its solid fallback from the first frame, including after a tray restore.
+const booting = ref(!macWindow)
+// The blur fades in right after that first paint; the class lives only as long as the fade.
+const glassFade = ref(false)
+let glassFadeTimer: number | undefined
+// Slightly longer than the .2s fade in style.css, so the animation is never cut short.
+const glassFadeMs = 250
 const veil = computed(() => Math.min(80, Math.max(0, store.preferences.backgroundVeil)) / 100)
 const label = computed(() => store.session.profile?.name ?? '网易云账号')
 const heartLabel = computed(() => store.playback.heart ? '心动模式 on' : '心动模式')
@@ -297,9 +306,21 @@ onMounted(() => {
   syncVisibility()
   document.addEventListener('pointerdown', outside)
   document.addEventListener('keydown', onKey)
+  // Two frames put the boot class removal after the frame the window actually shows.
+  afterFirstFrame(() => {
+    if (booting.value) {
+      booting.value = false
+      glassFade.value = true
+      glassFadeTimer = window.setTimeout(() => { glassFade.value = false }, glassFadeMs)
+    }
+    mark('first-frame')
+    // The shell has painted; only the opening content still has to settle for the idle signal.
+    markFirstFrame()
+  })
 })
 onBeforeUnmount(() => {
   store.disconnectDesktopPlayback()
+  window.clearTimeout(glassFadeTimer)
   unsubscribeWindowState?.()
   drawerMode.removeEventListener('change', closeDrawer)
   toneObserver?.disconnect()
@@ -319,7 +340,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="shell" class="app-shell" :class="{ 'native-glass': nativeGlassReady && nativeGlassEnabled, 'performance-mode': store.preferences.performanceMode, 'desktop-shell': usesCustomTitleBar, 'mac-shell': macWindow, 'native-full-screen': macWindowState?.fullScreen, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.performanceMode ? 'dark' : 'light') : undefined" :style="shellStyle">
+  <div ref="shell" class="app-shell" :class="{ booting, 'glass-fade': glassFade, 'native-glass': nativeGlassReady && nativeGlassEnabled, 'performance-mode': store.preferences.performanceMode, 'desktop-shell': usesCustomTitleBar, 'mac-shell': macWindow, 'native-full-screen': macWindowState?.fullScreen, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.performanceMode ? 'dark' : 'light') : undefined" :style="shellStyle">
     <div v-if="nativeGlassReady && nativeGlassEnabled" class="glass-wallpaper" aria-hidden="true"></div>
     <TitleBar v-if="usesCustomTitleBar" />
     <div v-if="navOpen && !immersive" class="nav-scrim" @click="navOpen = false"></div>

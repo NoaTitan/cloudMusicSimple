@@ -25,8 +25,11 @@ export function overlayGlass(parent: BrowserWindow, toolbar: MacToolbar, kind: O
       if (!parent.isDestroyed()) placeControls(parent.getContentBounds())
     })
   }
-  // Native panels are ordered out with their parent but aren't always ordered
-  // back in. A stationary player has no resize event to make it reappear.
+  // Non-activating panels can outlive the parent's visibility. Keep their
+  // frames so a stationary player can return without a new renderer layout.
+  function hideControls() {
+    if (popup && !popup.isDestroyed() && popup.isVisible()) popup.hide()
+  }
   function showControls() {
     if (frame && popup && !popup.isDestroyed() && parent.isVisible() && !parent.isMinimized() && !popup.isVisible()) {
       popup.showInactive()
@@ -106,6 +109,8 @@ export function overlayGlass(parent: BrowserWindow, toolbar: MacToolbar, kind: O
   })
   parent.on('move', moved)
   parent.on('resize', moved)
+  parent.on('hide', hideControls)
+  parent.on('minimize', hideControls)
   parent.on('show', showControls)
   parent.on('restore', showControls)
   parent.webContents.on('did-start-navigation', details => {

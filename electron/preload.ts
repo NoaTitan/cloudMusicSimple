@@ -3,6 +3,17 @@ import type { DesktopLyricsState, PlaybackPoll, PlaybackSnapshot } from '../shar
 import type { DesktopWindowState } from '../src/desktop-window'
 import type { OverlayKind, OverlayGlassBounds, GlassLayout } from '../shared/window-glass'
 
+// Startup timing stays a one-way message: the main process owns the flag, the file and the clock.
+contextBridge.exposeInMainWorld('startupTrace', {
+  mark: (name: string) => ipcRenderer.send('startup:mark', name),
+})
+
+// The renderer only reports that the user is still active; the main process owns the idle
+// countdown that decides when creating the player costs nothing.
+contextBridge.exposeInMainWorld('desktopStartup', {
+  activity: () => ipcRenderer.send('startup:activity'),
+})
+
 contextBridge.exposeInMainWorld('desktopWindow', {
   usesCustomTitleBar: process.platform !== 'darwin',
   minimize: () => ipcRenderer.send('window:minimize'),

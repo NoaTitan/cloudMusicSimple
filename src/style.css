@@ -302,6 +302,20 @@ img { display: block; max-width: 100%; }
 .secondary-button.glass:not(:disabled):hover, .icon-button.glass:not(:disabled):hover { background-color: var(--hover); }
 /* A flush refresh control shares the list edge and cannot cast an outward shadow. */
 .refresh-button.glass { box-shadow: inset 0 0 0 .5px var(--line); }
+/*
+ * The first frame is the coldest point of a launch, so glass surfaces start without the backdrop
+ * filter and gain it one frame later. Background and shadow stay, which keeps the layout identical.
+ */
+.booting .glass { backdrop-filter: none; }
+/*
+ * The blur fades in through an animation rather than a transition: a `.glass` transition rule
+ * replaces the `transition` list of every surface that animates its own properties, which is
+ * how the sidebar lost its width and padding animation. The shell carries `glass-fade` only
+ * while the fade runs, so surfaces mounted later are never animated and no panel animation is
+ * replaced.
+ */
+.app-shell.glass-fade .glass { animation: glass-fade-in .2s ease; }
+@keyframes glass-fade-in { from { backdrop-filter: none; } }
 /* Track lists are the largest glass surface; skip backdrop-filter to keep long scrolls cheap. */
 .track-table.glass, .empty-state.glass {
   border: .5px solid var(--line);

@@ -1,6 +1,6 @@
 {
   "name": "cloud-music-simple",
-  "version": "1.5.2",
+  "version": "1.5.4",
   "description": "第三方网易云音乐播放器",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -21,7 +21,6 @@
     "node": ">=22.18.0"
   },
   "dependencies": {
-    "@neteasecloudmusicapienhanced/api": "4.41.1",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {

@@ -8,7 +8,8 @@ import { bridgeCover, detailMotion, rememberCover, takeCover, visibleCover } fro
 import { useScrollFollow } from './scroll-follow'
 import { useLyricSong } from './lyric-song'
 import PlayingArtwork from './PlayingArtwork.vue'
-import { ApiError, useMusic } from './store'
+import { ApiError } from './api'
+import { useMusic } from './store'
 
 const store = useMusic()
 const router = useRouter()

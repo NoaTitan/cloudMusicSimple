@@ -2,9 +2,9 @@ import { readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import { createRequire } from 'node:module'
 import { extname, join, normalize, sep } from 'node:path'
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray, webContents } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, shell, Tray, webContents } from 'electron'
 import { dpapiProtector } from '../server/credential-store.ts'
-import { closeAudio, playerHost, playerOrigin, samplePlayback, serveApi, setPlaybackListener, setPlayerPort, setSessionProtector, warmupPlayer } from '../server/index.ts'
+import { closeAudio, playerHost, playerOrigin, samplePlayback, serveApi, setPlaybackListener, setPlayerPort, setSessionProtector, warmupPlayer, warmupSession } from '../server/index.ts'
 import { electronDevApiPort } from '../server/dev-config.ts'
 import { safeStorageProtector } from './credential-store.ts'
 import { closeDesktopLyrics, getDesktopLyricsWindow, initDesktopLyrics, restoreDesktopLyrics } from './desktop-lyrics.ts'
@@ -14,6 +14,9 @@ import { backgroundFile } from '../server/background-file.ts'
 import { overlayKinds, type OverlayKind } from '../shared/window-glass.ts'
 import { overlayGlass } from './overlay-glass.ts'
 import { windowGlass, type MacToolbar } from './window-glass.ts'
+import { IdleWarmup } from './idle-warmup.ts'
+import { flushStartupTrace, mark, startupTraceEnabled } from './startup-trace.ts'
+import { clampWindowBounds, MainWindowLifecycle, type MainWindowSnapshot, type WindowBounds } from './window-lifecycle.ts'
 
 const contentTypes: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
@@ -45,7 +48,22 @@ let shuttingDown = false
 let shutdownComplete = false
 let playbackBridge: PlaybackBridge | undefined
 let pendingSongId: string | null = null
+let lastNormalBounds: WindowBounds | undefined
+let startupDeferredScheduled = false
+let lyricsRestoreTimer: NodeJS.Timeout | undefined
 const trackedPlaybackSenders = new WeakSet<Electron.WebContents>()
+// The player spawn freezes Windows while the process image loads, so it waits for a moment the
+// user cannot feel: the window hidden/minimized, or thirty seconds without any input. Opening the
+// app never warms mpv, and the first play still connects lazily through the transport.
+const idleWarmup = new IdleWarmup({
+  warmup: warmupPlayer,
+  // The marks bracket the real spawn, which is what a slow first play would otherwise hide.
+  onWarmup: (work: Promise<unknown>) => {
+    mark('mpv-warmup-start')
+    void work.finally(() => mark('mpv-warmup-done'))
+  },
+})
+const windowLifecycle = new MainWindowLifecycle({ onRelease: releaseMainWindow })
 
 /** Serve the built interface from the same origin as the API, so every origin check still holds. */
 async function serveFile(req: IncomingMessage, res: ServerResponse) {
@@ -93,6 +111,23 @@ function startServer(port = 0) {
       server = created
       resolve()
     })
+  })
+}
+
+/**
+ * Renderer markers share one channel; only the main window may report them, and only when tracing
+ * is on. The names are sanitised here so a compromised renderer cannot inject log lines.
+ */
+function registerStartupTrace() {
+  ipcMain.on('startup:mark', (event, name: unknown) => {
+    if (!startupTraceEnabled || !isMainWindowEvent(event) || typeof name !== 'string') return
+    mark(name)
+  })
+  // Pointer and keyboard heartbeats only reset the idle countdown; they never start the player,
+  // because the spawn would then land exactly while the user is interacting.
+  ipcMain.on('startup:activity', event => {
+    if (!isMainWindowEvent(event)) return
+    idleWarmup.notifyActivity()
   })
 }
 
@@ -164,10 +199,35 @@ function sendWindowState() {
 }
 
 function showWindow() {
-  if (!window) return
+  if (!window || window.isDestroyed()) {
+    createWindow(windowLifecycle.snapshot())
+    return
+  }
   if (window.isMinimized()) window.restore()
   window.show()
   window.focus()
+}
+
+function releaseMainWindow() {
+  if (!window || window.isDestroyed() || window.isVisible() || shuttingDown) return
+  // The closed handler owns the window reference until it has dropped the old
+  // AppKit handles and pending lyrics preview. mpv and desktop lyrics stay active.
+  window.destroy()
+}
+
+function scheduleStartupTasks() {
+  if (startupDeferredScheduled || shuttingDown) return
+  startupDeferredScheduled = true
+  // Defer the secondary window until after the main first paint.
+  lyricsRestoreTimer = setTimeout(() => {
+    lyricsRestoreTimer = undefined
+    if (shuttingDown) return
+    mark('lyrics-restore-start')
+    void restoreDesktopLyrics().finally(() => mark('lyrics-restore-done'))
+  }, 300)
+  lyricsRestoreTimer.unref()
+  // Startup only arms the idle countdown; the actual warmup stays out of the opening seconds.
+  idleWarmup.arm()
 }
 
 function quitApp() {
@@ -175,7 +235,10 @@ function quitApp() {
   app.quit()
 }
 
+/** Decoding the 1.7 MB icon is only needed once the window can be hidden, so the tray starts late. */
 function createTray() {
+  if (tray) return
+  mark('tray-created')
   const candidates = [
     join(process.resourcesPath, 'assets', 'icon.png'),
     join(app.getAppPath(), 'assets', 'icon.png'),
@@ -224,12 +287,19 @@ function registerWindowControls() {
   })
 }
 
-function createWindow() {
+function createWindow(restore?: MainWindowSnapshot) {
+  const minWidth = isMac ? 780 : 1024
+  const minHeight = isMac ? 540 : 720
+  const restoredBounds = clampWindowBounds(
+    restore?.bounds,
+    screen.getAllDisplays().map(display => display.workArea),
+    minWidth,
+    minHeight,
+  )
   const created = new BrowserWindow({
-    width: 1280,
-    height: 720,
-    minWidth: isMac ? 780 : 1024,
-    minHeight: isMac ? 540 : 720,
+    ...(restoredBounds ?? { width: 1280, height: 720 }),
+    minWidth,
+    minHeight,
     title: 'CloudMusic Simple',
     // Chromium must clear its backing store to alpha on every repaint. A clear background color
     // alone can leave the previous page visible in the holes after changing the wallpaper.
@@ -241,7 +311,14 @@ function createWindow() {
     titleBarStyle: 'hidden',
     ...(isMac && { trafficLightPosition: { x: 19, y: 19 } }),
     titleBarOverlay: false,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload },
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      v8CacheOptions: 'bypassHeatCheck',
+      preload,
+    },
   })
   if (hasMacToolbarCorners) {
     // Electron exposes its NSView handle but only AppKit can select the unified toolbar outline.
@@ -262,16 +339,41 @@ function createWindow() {
     }
   }
   window = created
+  lastNormalBounds = restoredBounds
+  const captureNormalBounds = () => {
+    if (!created.isDestroyed() && !created.isMaximized() && !created.isFullScreen()) {
+      lastNormalBounds = created.getBounds()
+    }
+  }
   created.removeMenu()
+  // One presentation step for both the first paint and the fallback, guarded per window, so
+  // neither can re-mark the window as shown nor arm the deferred timers twice.
+  let presented = false
+  const presentWindow = () => {
+    if (presented) return
+    presented = true
+    mark('window-shown')
+    // The tray image decode and the deferred player preload both wait for a visible window.
+    createTray()
+    scheduleStartupTasks()
+  }
   created.once('ready-to-show', () => {
+    mark('ready-to-show')
+    if (restore?.maximized && !created.isMaximized()) created.maximize()
     created.show()
-    // The player starts once the interface is on screen, so its spawn never delays the first frame.
-    void warmupPlayer().catch(() => undefined)
+    presentWindow()
   })
-  // A renderer that never paints must not leave the app without a window.
+  // A renderer that never paints must not leave the app without a window. The fallback has to present
+  // the window too: without the tray, hiding would be unrecoverable, and lyrics restore plus the
+  // player preload would never be scheduled at all.
   const showFallback = setTimeout(() => {
-    if (!created.isDestroyed() && !created.isVisible()) created.show()
+    // A user may already have closed the freshly presented window to the tray.
+    if (presented || created.isDestroyed()) return
+    if (!created.isVisible()) created.show()
+    presentWindow()
   }, 3000)
+  created.on('move', captureNormalBounds)
+  created.on('resize', captureNormalBounds)
   created.on('ready-to-show', sendWindowState)
   created.on('maximize', sendWindowState)
   created.on('unmaximize', sendWindowState)
@@ -280,18 +382,32 @@ function createWindow() {
   created.on('close', event => {
     if (quitting) return
     event.preventDefault()
+    let routeHash = ''
+    try {
+      routeHash = new URL(created.webContents.getURL()).hash
+    } catch { /* Fall back to the default route when the window closes before navigation finishes. */ }
+    const bounds = lastNormalBounds ?? created.getNormalBounds()
+    const maximized = created.isMaximized()
     created.hide()
+    windowLifecycle.markHidden({ bounds, maximized, routeHash })
   })
-  // Native hide/minimize events are authoritative even when Chromium still
-  // reports a visible document. Stop the sampler and the renderer clock together.
-  function syncVisibility() {
-    setNativePlaybackVisibility(created.webContents, created.isVisible() && !created.isMinimized())
+  // Chromium can still report a visible document on macOS. Keep the sampler,
+  // renderer clock and deferred player warmup in sync with native visibility.
+  function onHidden() {
+    setNativePlaybackVisibility(created.webContents, false)
+    sendWindowState()
+    idleWarmup.notifyHidden()
+  }
+  function onShown() {
+    windowLifecycle.markShown()
+    setNativePlaybackVisibility(created.webContents, !created.isMinimized())
     sendWindowState()
   }
-  created.on('hide', syncVisibility)
-  created.on('show', syncVisibility)
-  created.on('minimize', syncVisibility)
-  created.on('restore', syncVisibility)
+  created.on('hide', onHidden)
+  created.on('minimize', onHidden)
+  created.on('show', onShown)
+  created.on('restore', onShown)
+  created.webContents.on('did-finish-load', () => mark('did-finish-load'))
   created.on('page-title-updated', event => event.preventDefault())
   created.webContents.setWindowOpenHandler(({ url, frameName }) => {
     if (url === 'about:blank') {
@@ -312,7 +428,8 @@ function createWindow() {
     if (event.isMainFrame && !event.isSameDocument) clearPreview()
   })
   created.webContents.on('render-process-gone', clearPreview)
-  void created.loadURL(rendererUrl('/'))
+  const hash = restore?.routeHash?.startsWith('#') ? restore.routeHash : ''
+  void created.loadURL(rendererUrl('/' + hash))
   created.on('closed', () => {
     clearTimeout(showFallback)
     if (window !== created) return
@@ -326,6 +443,14 @@ function createWindow() {
 async function shutdown() {
   if (shuttingDown) return
   shuttingDown = true
+  if (lyricsRestoreTimer) {
+    clearTimeout(lyricsRestoreTimer)
+    lyricsRestoreTimer = undefined
+  }
+  idleWarmup.shutdown()
+  // The trace file is appended asynchronously, so wait for the queued lines before Electron exits.
+  if (startupTraceEnabled) await flushStartupTrace()
+  windowLifecycle.cancel()
   await closeDesktopLyrics()
   setPlaybackListener(undefined)
   playbackBridge?.close()
@@ -341,20 +466,29 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.on('second-instance', showWindow)
+  app.on('activate', showWindow)
+  mark('module-load')
   app.whenReady().then(async () => {
+    mark('when-ready')
     app.setAppUserModelId('com.cloudmusic.simple')
-    // The native credential store is only usable once the app is ready.
-    const protector = await safeStorageProtector()
-    // The files written before this change stay readable through DPAPI.
-    if (protector) setSessionProtector(protector, dpapiProtector)
+    registerStartupTrace()
     registerWindowControls()
     registerPlaybackBridge()
     initDesktopLyrics({ getMainWindow: () => window, preloadPath: preload })
-    // Vite proxies renderer API calls to this fixed loopback server during development.
-    await startServer(process.env.VITE_DEV_SERVER_URL ? electronDevApiPort : 0)
-    createTray()
+    // Run credential-store initialization and local loopback HTTP startup in parallel.
+    const [protector] = await Promise.all([
+      safeStorageProtector(),
+      // Vite proxies renderer API calls to this fixed loopback server during development.
+      startServer(process.env.VITE_DEV_SERVER_URL ? electronDevApiPort : 0),
+    ])
+    // The files written before this change stay readable through DPAPI.
+    if (protector) setSessionProtector(protector, dpapiProtector)
+    mark('server-listening')
+    if (protector) mark('protector-ready')
+    // Pre-decrypt cookie and validate session while the main window loads its bundle.
+    void warmupSession()
+    mark('window-created')
     createWindow()
-    void restoreDesktopLyrics()
   }).catch(error => {
     console.error('启动失败', error)
     app.quit()

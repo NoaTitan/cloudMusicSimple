@@ -3,6 +3,7 @@ import { defaultDesktopLyricsSettings, defaultSoundQuality, maxBackgroundBytes, 
 import { backgroundContentType, backgroundFile, type BackgroundImage } from './background-file.ts'
 import { CommunityMusic } from './community.ts'
 import type { PlaybackListener } from './network-player.ts'
+import { libraryCache } from './library-cache.ts'
 import { setSessionProtector } from './session-file.ts'
 import { ServiceError } from './player.ts'
 import { mergeSettings, settingsFile, type Settings } from './settings-file.ts'
@@ -16,7 +17,8 @@ export function setPlayerPort(port: number) {
   playerPort = port
   playerOrigin = `http://${playerHost}:${port}`
 }
-const community = new CommunityMusic()
+// The desktop server owns the only cache instance, so a browser test build cannot write the user's library.
+const community = new CommunityMusic(libraryCache)
 let liveOperation: Promise<unknown> = Promise.resolve()
 let currentSettings: Settings = { playMode: 'loop' }
 let settingsWrite: Promise<void> = Promise.resolve()
@@ -64,6 +66,12 @@ export function setPlaybackListener(listener?: PlaybackListener) {
 /** Bring the player transport up while the interface is idle, so the first song starts without the spawn delay. */
 export async function warmupPlayer() {
   await community.warmup()
+}
+
+/** Preload and verify the saved session while the window initializes so the first UI check completes sooner. */
+export async function warmupSession() {
+  await settingsReady
+  await community.warmupSession()
 }
 
 // The desktop build hands over the native credential store; the Node server keeps DPAPI.
@@ -242,6 +250,9 @@ async function route(req: IncomingMessage): Promise<unknown> {
       return { ok: true }
     case 'GET /api/session':
       return community.session()
+    case 'GET /api/startup-cache':
+      // Read-only probe for the renderer's first paint; an absent entry is a normal answer.
+      return { cache: await community.startupCache() }
     case 'POST /api/session/login':
       return community.login()
     case 'POST /api/session/logout':

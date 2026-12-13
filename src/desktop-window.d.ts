@@ -40,5 +40,13 @@ declare global {
       onStateChanged(listener: (state: DesktopLyricsState) => void): () => void
       onHoverChanged(listener: (hovered: boolean) => void): () => void
     }
+    /** Present only in the desktop shell; the browser build has no startup telemetry. */
+    startupTrace?: {
+      mark(name: string): void
+    }
+    desktopStartup?: {
+      /** The user is still interacting, which keeps the player warmup countdown from expiring. */
+      activity(): void
+    }
   }
 }

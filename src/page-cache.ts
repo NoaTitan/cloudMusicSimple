@@ -78,6 +78,22 @@ export class PageCache<T> {
     return request
   }
 
+  /**
+   * Publish a pre-fetched page that the caller did not request from this cache.
+   * The entry is written already expired so readers see it as a refresh fallback: they paint the
+   * seeded data immediately and still ask the network, and a failed refresh keeps it on screen.
+   */
+  seed(key: string, data: T) {
+    this.read(key)
+    const previous = this.entries.get(key)
+    if (previous) this.totalWeight -= previous.weight
+    this.entries.delete(key)
+    const weight = Math.max(0, this.weightOf(data))
+    this.entries.set(key, { data, expiresAt: Date.now(), weight })
+    this.totalWeight += weight
+    this.evict()
+  }
+
   delete(key: string) {
     const entry = this.entries.get(key)
     if (entry) this.totalWeight -= entry.weight

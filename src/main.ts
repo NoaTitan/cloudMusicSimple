@@ -3,8 +3,13 @@ import { createPinia } from 'pinia'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
 import { prefersReducedMotion } from '../shared/music'
+import { observePerformance, mark } from './startup-trace'
 import { useMusic } from './store'
 import './style.css'
+
+mark('app-created')
+// Observers are installed before mounting so the first paint and any startup long task are recorded.
+observePerformance()
 
 const pinia = createPinia()
 const router = createRouter({
@@ -43,3 +48,4 @@ router.beforeResolve((to, from) => {
 })
 
 createApp(App).use(pinia).use(router).mount('#app')
+mark('app-mounted')

@@ -18,7 +18,7 @@ import {
 import { PageCache } from './page-cache'
 import { useLyricSong } from './lyric-song'
 import { preferencesKey, readPreferences } from './preferences'
-import { api, readPlaybackState } from './store'
+import { api, readPlaybackState } from './api'
 
 const playback = shallowRef<PlaybackSnapshot>({ ...emptyPlayback(), queueVersion: '' })
 const lyrics = shallowRef<Lyrics>()
