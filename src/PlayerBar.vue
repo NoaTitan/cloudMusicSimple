@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { detailMotion, rememberCover, takeCover, type CoverEntry } from './detail-entry'
+import { bridgeCover, detailLeg, detailMotion, prepareCover, rememberCover, takeCover, visibleCover, type CoverEntry } from './detail-entry'
 import { AudioLines, Captions, Heart, ListMusic, LoaderCircle, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, X } from 'lucide-vue-next'
-import { useAccountGlass } from './account-glass'
+import { useOverlayGlass } from './overlay-glass'
+import { likeFeedback, useMenuMotion } from './player-feedback'
 import CoverArt from './CoverArt.vue'
 import PlaybackQueue from './PlaybackQueue.vue'
 import { prefersReducedMotion, soundQualities, soundQualityLabels, type ChorusSegment, type PlayMode, type Song, type SoundQuality } from '../shared/music'
@@ -13,11 +14,14 @@ const props = defineProps<{ nativePlayer?: boolean, detail?: boolean }>()
 const emit = defineEmits<{ playerInteraction: [] }>()
 const playerAnchor = ref<HTMLElement>()
 const footer = ref<HTMLElement>()
-const playerTarget = useAccountGlass(computed(() => Boolean(props.nativePlayer)), playerAnchor, footer, () => {
+const playerTarget = useOverlayGlass(computed(() => Boolean(props.nativePlayer)), playerAnchor, footer, () => {
   qualityOpen.value = false
   queueOpen.value = false
 }, 'player')
 const store = useMusic()
+const mac = window.desktopWindow?.usesCustomTitleBar === false
+const reduced = matchMedia('(prefers-reduced-motion: reduce)')
+const allowMotion = () => !prefersReducedMotion(store.preferences, reduced.matches)
 const queueOpen = ref(false)
 const queuePanel = ref<HTMLElement>()
 const queueButton = ref<HTMLButtonElement>()
@@ -25,6 +29,33 @@ const qualityOpen = ref(false)
 const qualityPanel = ref<HTMLElement>()
 const qualityButton = ref<HTMLButtonElement>()
 const qualityMenuStyle = ref<Record<string, string>>({})
+const menuAnchor = ref<HTMLElement>()
+const requested = computed(() => queueOpen.value ? 'queue' : qualityOpen.value ? 'quality' : undefined)
+const { shown, scale } = useMenuMotion(requested, computed(() => Boolean(props.nativePlayer)), allowMotion)
+
+function triggerX() {
+  const button = shown.value === 'queue' ? queueButton.value : qualityButton.value
+  const rect = button?.getBoundingClientRect()
+  const offset = playerTarget.value ? playerAnchor.value?.getBoundingClientRect().left : 0
+  return rect ? (offset ?? 0) + rect.left + rect.width / 2 : 0
+}
+const menuTarget = useOverlayGlass(
+  computed(() => Boolean(props.nativePlayer && shown.value)),
+  menuAnchor, computed(() => shown.value === 'quality' ? qualityPanel.value : queuePanel.value),
+  () => {
+    restoreControl(qualityOpen.value ? qualityButton.value : queueButton.value)
+    qualityOpen.value = queueOpen.value = false
+  }, 'menu', { scale, triggerX },
+)
+const notice = computed(() => store.playerError || store.likeError)
+const noticeAnchor = ref<HTMLElement>()
+const noticePanel = ref<HTMLElement>()
+function dismissNotice() {
+  store.playerError = ''
+  store.likeError = ''
+}
+const noticeTarget = useOverlayGlass(computed(() => Boolean(props.nativePlayer && notice.value)),
+  noticeAnchor, noticePanel, dismissNotice, 'notice')
 const seek = ref<number>()
 const desktopLyricsOpen = ref(false)
 const canUseDesktopLyrics = Boolean(window.desktopLyrics)
@@ -63,27 +94,36 @@ const chorusMarks = computed(() => {
 const wrapper = ref<HTMLElement>()
 let startBar: DOMRect | undefined
 let expand: Animation | undefined
-const mac = window.desktopWindow?.usesCustomTitleBar === false
-const allowMotion = () => !prefersReducedMotion(store.preferences, matchMedia('(prefers-reduced-motion: reduce)').matches)
+let leg = detailLeg(false)
+let returningImage: CoverEntry['preview']
 
 function warmDetail() {
-  if (mac) void import('./NowPlayingPage.vue').catch(() => undefined)
+  if (!mac) return
+  void import('./NowPlayingPage.vue').catch(() => undefined)
+  const cover = footer.value?.querySelector('.now-playing-link .cover-art')
+  if (!returningImage && cover && allowMotion()) void prepareCover(visibleCover(cover))
 }
 
-function captureCover(event: MouseEvent) {
-  if (!mac || event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !allowMotion()) return
-  const cover = (event.currentTarget as HTMLElement).querySelector('.cover-art')
+async function captureCover() {
+  // A second click mid-return must start at the visible image, not the hidden thumbnail.
+  const cover = returningImage ?? footer.value?.querySelector('.now-playing-link .cover-art')
   const track = displayedSong.value
-  if (!track || !cover) return
+  if (!track || !cover || !allowMotion()) return
+  const preview = returningImage ?? await prepareCover(visibleCover(cover))
+  if (!cover.isConnected || track.id !== displayedSong.value?.id) return
   const rect = cover.getBoundingClientRect()
-  const origin = playerTarget.value ? playerAnchor.value?.getBoundingClientRect() : undefined
+  const origin = playerTarget.value && !returningImage ? playerAnchor.value?.getBoundingClientRect() : undefined
   rememberCover({ songId: track.id, x: rect.x + (origin?.x ?? 0), y: rect.y + (origin?.y ?? 0),
-    width: rect.width, thumbnail: cover.querySelector('img')?.currentSrc })
+    width: rect.width, duration: leg.duration, preview })
 }
 
 // Capture before Vue commits either route, including browser Back and Escape.
-const removeRouteGuard = useRouter().beforeResolve((to, from) => {
+const removeRouteGuard = useRouter().beforeResolve(async (to, from) => {
   if (!mac || !from.name || (to.name === 'now-playing') === (from.name === 'now-playing')) return
+  const progress = expand?.effect?.getComputedTiming().progress
+  leg = detailLeg(to.name === 'now-playing', progress == null ? undefined : leg.start + (leg.end - leg.start) * progress)
+  if (to.name === 'now-playing') await captureCover()
+  queueOpen.value = qualityOpen.value = false
   startBar = wrapper.value?.getBoundingClientRect()
   wrapper.value?.classList.add('transport-morph')
 })
@@ -91,15 +131,15 @@ const removeRouteGuard = useRouter().beforeResolve((to, from) => {
 let stopReturn: (() => void) | undefined
 function returnCover(source: CoverEntry) {
   const target = footer.value?.querySelector<HTMLElement>('.now-playing-link .cover-art')
-  if (!source.thumbnail || !source.width || !target?.offsetWidth) return
-  const image = document.createElement('img')
+  if (!source.preview || !source.width || !target?.offsetWidth) return
+  const image = source.preview
   image.className = 'returning-cover'
-  image.alt = ''
-  image.src = source.thumbnail
+  image.setAttribute('aria-hidden', 'true')
   Object.assign(image.style, {
     left: source.x + 'px', top: source.y + 'px', width: source.width + 'px', height: source.width + 'px',
   })
   document.body.append(image)
+  returningImage = image
   target.style.opacity = '0'
   // Measure once while the bar is at its final layout. Following the moving
   // panel during the flight would bend the path toward a different point every frame.
@@ -110,17 +150,21 @@ function returnCover(source: CoverEntry) {
   const flight = image.animate([
     { transform: 'translate(0px, 0px) scale(1)' },
     { transform: `translate(${dx}px, ${dy}px) scale(${rect.width / source.width})` },
-  ], detailMotion)
+  ], { ...detailMotion, duration: leg.duration })
   function finish() {
     flight.onfinish = null
     flight.cancel()
     target?.style.removeProperty('opacity')
     image.remove()
+    returningImage = undefined
     window.removeEventListener('resize', finish)
     stopReturn = undefined
   }
   stopReturn = finish
-  flight.onfinish = finish
+  flight.onfinish = () => {
+    finish()
+    stopReturn = bridgeCover(target, image)
+  }
   window.addEventListener('resize', finish)
 }
 watch(() => displayedSong.value?.id, () => stopReturn?.())
@@ -147,7 +191,7 @@ watch(() => props.detail, detail => {
     if (source) returnCover(source)
   }
   // Both routes settle the glass on the same clock. Only the bar has a small rebound.
-  expand = bar.animate([frame(0), { ...frame(1.018), offset: .96 }, frame(1)], detailMotion)
+  expand = bar.animate([frame(0), { ...frame(1.018), offset: .96 }, frame(1)], { ...detailMotion, duration: leg.duration })
   expand.onfinish = () => bar.classList.remove('transport-morph')
 }, { flush: 'post' })
 
@@ -172,7 +216,8 @@ function seekChorus(start: number) {
   store.seekTo(Math.min(start, store.playback.duration))
 }
 
-watch([() => displayedSong.value?.id, () => store.authenticated], ([id, authenticated]) => {
+// Chorus markers stay hidden while loading. Fetch them only for the committed song.
+watch([() => song.value?.id, () => store.authenticated], ([id, authenticated]) => {
   const request = ++chorusRequest
   chorusSegments.value = []
   if (!id || !authenticated) return
@@ -241,6 +286,9 @@ function outside(event: PointerEvent) {
   // Teleported controls belong to a second document and have a different Node constructor.
   const target = event.target as Node | null
   if (!target?.nodeType) return
+  // Switching menus is one click. Closing on pointerdown would destroy the
+  // shared document before the other button's click can reuse it.
+  if (props.nativePlayer && (queueButton.value?.contains(target) || qualityButton.value?.contains(target))) return
   if (queueOpen.value && !queuePanel.value?.contains(target) && !queueButton.value?.contains(target)) {
     queueOpen.value = false
   }
@@ -288,18 +336,25 @@ function scheduleQualityMenuPosition() {
   })
 }
 
-async function toggleQueue(event: MouseEvent) {
-  qualityOpen.value = false
-  queueOpen.value = !queueOpen.value
-  // Wait for the virtual list to mount its current track before moving keyboard focus.
-  if (!queueOpen.value || event.detail !== 0) return
+async function focusMenu(kind: 'queue' | 'quality') {
   await nextTick()
-  const panel = queuePanel.value
-  const target = panel?.querySelector<HTMLButtonElement>('[aria-current="true"]') ?? panel
+  // Attaching the non-activating panel can reset focus to its first button.
+  // Wait for the move and the virtual list's initial centering before selecting a row.
+  if (menuTarget.value) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+  if (requested.value !== kind) return
+  const queue = kind === 'queue'
+  const panel = queue ? queuePanel.value : qualityPanel.value
+  const target = panel?.querySelector<HTMLElement>(queue ? '[aria-current="true"]' : '[aria-selected="true"]') ?? panel
   target?.focus({ preventScroll: true })
 }
 
-async function toggleQuality(event: MouseEvent) {
+function toggleQueue(event: MouseEvent) {
+  qualityOpen.value = false
+  queueOpen.value = !queueOpen.value
+  if (queueOpen.value && event.detail === 0) void focusMenu('queue')
+}
+
+function toggleQuality(event: MouseEvent) {
   queueOpen.value = false
   if (qualityOpen.value) {
     qualityOpen.value = false
@@ -309,10 +364,20 @@ async function toggleQuality(event: MouseEvent) {
   placeQualityMenu(132)
   qualityOpen.value = true
   scheduleQualityMenuPosition()
-  if (event.detail !== 0) return
-  await nextTick()
-  const selected = qualityPanel.value?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
-  selected?.focus({ preventScroll: true })
+  if (event.detail === 0) void focusMenu('quality')
+}
+
+function moveQualityFocus(event: KeyboardEvent) {
+  if (!menuTarget.value || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return
+  const options = Array.from(qualityPanel.value?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])
+  const index = options.indexOf(event.target as HTMLButtonElement)
+  if (index < 0) return
+  // Move focus only. Choosing a new quality can restart playback and needs explicit activation.
+  const last = options.length - 1
+  const next: Record<string, number> = { ArrowUp: Math.max(0, index - 1), ArrowDown: Math.min(last, index + 1), Home: 0, End: last }
+  if (!Object.hasOwn(next, event.key)) return
+  event.preventDefault()
+  options[next[event.key]]?.focus()
 }
 
 async function chooseQuality(quality: SoundQuality) {
@@ -377,15 +442,19 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Transition name="panel-up">
-  <div v-if="queueOpen" id="playback-queue" ref="queuePanel" class="queue-panel glass" role="region" aria-label="播放队列" tabindex="-1">
+  <!-- The anchors remain in parent coordinates even when controls are in a child window. -->
+  <div v-if="nativePlayer && shown" :key="shown" ref="menuAnchor" class="menu-anchor" :data-detail="detail"
+    :class="shown === 'quality' ? 'quality-menu' : 'queue-panel'" :style="shown === 'quality' ? qualityMenuStyle : undefined" aria-hidden="true" />
+  <Teleport :to="menuTarget || 'body'" :disabled="!menuTarget">
+  <Transition name="panel-up" :css="!nativePlayer">
+  <div v-if="shown === 'queue'" :inert="!queueOpen" id="playback-queue" ref="queuePanel" class="queue-panel glass" role="region" aria-label="播放队列" tabindex="-1">
     <div class="queue-title"><strong>播放队列 <small>{{ store.playback.queue.length }} 首</small></strong></div>
     <p v-if="!store.playback.queue.length" class="queue-empty">播放歌曲或把它加入队列</p>
     <PlaybackQueue v-else :queue="store.playback.queue" :current-index="store.playback.index" :reduced-motion="store.preferences.performanceMode" @select="selectTrack" />
   </div>
   </Transition>
-  <Transition name="panel-up">
-  <div v-if="qualityOpen" id="sound-quality-menu" ref="qualityPanel" class="quality-menu glass" role="listbox" aria-label="播放音质" :style="qualityMenuStyle">
+  <Transition name="panel-up" :css="!nativePlayer">
+  <div v-if="shown === 'quality'" :inert="!qualityOpen" id="sound-quality-menu" ref="qualityPanel" class="quality-menu glass" role="listbox" aria-label="播放音质" :style="menuTarget ? undefined : qualityMenuStyle" @keydown="moveQualityFocus">
     <button
       v-for="quality in soundQualities"
       :key="quality"
@@ -397,20 +466,24 @@ onBeforeUnmount(() => {
     >{{ soundQualityLabels[quality] }}</button>
   </div>
   </Transition>
+  </Teleport>
   <div ref="wrapper" class="player-wrapper">
-    <div v-if="store.playerError || store.likeError" class="player-notice glass" role="status">
-      {{ store.playerError || store.likeError }}
-      <button class="icon-button" aria-label="关闭提示" @click="store.playerError = ''; store.likeError = ''"><X :size="16" /></button>
+    <div v-if="nativePlayer && notice" ref="noticeAnchor" class="notice-anchor" :data-detail="detail" aria-hidden="true" />
+    <Teleport :to="noticeTarget || 'body'" :disabled="!noticeTarget">
+    <div v-if="notice" ref="noticePanel" class="player-notice glass" role="status">
+      {{ notice }}
+      <button class="icon-button" aria-label="关闭提示" @click="dismissNotice"><X :size="16" /></button>
     </div>
+    </Teleport>
     <div v-if="nativePlayer" ref="playerAnchor" class="player-anchor" :data-detail="detail" :tabindex="playerTarget ? 0 : -1" role="group" aria-label="音乐播放器"
       @focus="markControl(transportControls()[0])" @blur="markControl()" @keydown="transportKey" :style="playerTarget ? undefined : { position: 'absolute', inset: '0', pointerEvents: 'none' }" />
     <Teleport :to="playerTarget || 'body'" :disabled="!playerTarget">
     <footer ref="footer" @wheel="scrollLibrary" @pointerdown="outside($event); emit('playerInteraction')" class="player glass" :class="{ 'detail-player': detail }" aria-label="音乐播放器">
       <div v-if="!detail" class="now-playing">
-        <RouterLink @pointerenter="warmDetail" @focus="warmDetail" @click.capture="captureCover" class="now-playing-link" :to="{ name: 'now-playing' }" aria-label="打开播放页" title="打开播放页">
-          <CoverArt :artwork="displayedSong?.artwork" />
+        <RouterLink @pointerenter="warmDetail" @focus="warmDetail" class="now-playing-link" :to="{ name: 'now-playing' }" aria-label="打开播放页" title="打开播放页">
+          <CoverArt :artwork="displayedSong?.artwork" priority :animate="mac && allowMotion()" />
           <div><strong>{{ displayedSong?.title ?? '暂无播放' }}</strong>
-            <small v-if="loadingSound" class="loading-sound" role="status">正在加载音源…</small>
+            <small v-if="loadingSound" class="loading-sound" role="status">{{ displayedSong?.artist }} 正在加载音源…</small>
             <small v-else>{{ displayedSong?.artist ?? '选择一首歌开始' }}</small>
           </div>
         </RouterLink>
@@ -442,11 +515,11 @@ onBeforeUnmount(() => {
               :style="{ '--range-ratio': String(store.playback.duration ? position / store.playback.duration : 0) }"
               @input="seek = Number(($event.target as HTMLInputElement).value)" @change="changePosition" />
           </div>
-          <span>{{ time(store.playback.duration) }}</span>
+          <span>{{ time(store.pendingSong?.duration ?? store.playback.duration) }}</span>
         </div>
       </div>
       <div class="player-actions">
-        <button v-if="displayedSong && store.authenticated" class="icon-button like-button" :aria-pressed="liked" :aria-label="(liked ? '取消喜欢 ' : '喜欢 ') + displayedSong.title" @click="store.setLiked(displayedSong.id, !liked)"><Heart :size="18" :fill="liked ? 'currentColor' : 'none'" /></button>
+        <button v-if="displayedSong && store.authenticated" class="icon-button like-button" :aria-pressed="liked" :aria-label="(liked ? '取消喜欢 ' : '喜欢 ') + displayedSong.title" @click="likeFeedback($event, store.preferences); store.setLiked(displayedSong.id, !liked)"><Heart :size="18" :fill="liked ? 'currentColor' : 'none'" /></button>
         <button v-if="canUseDesktopLyrics" class="icon-button desktop-lyrics-button" :aria-pressed="desktopLyricsOpen" :aria-label="desktopLyricsOpen ? '关闭桌面歌词' : '开启桌面歌词'" :title="desktopLyricsOpen ? '关闭桌面歌词' : '开启桌面歌词'" @click="toggleDesktopLyrics"><Captions :size="18" /></button>
         <button ref="qualityButton" class="icon-button quality-button" :aria-expanded="qualityOpen" :aria-controls="qualityOpen ? 'sound-quality-menu' : undefined" :aria-label="`播放音质：${qualityLabel}`" :title="`播放音质：${qualityLabel}`" @click="toggleQuality"><AudioLines :size="18" /></button>
         <button class="icon-button mode-button" :aria-label="`播放模式：${modeLabel}`" :title="`播放模式：${modeLabel}`" @click="cyclePlayMode"><Repeat1 v-if="store.playback.mode === 'repeat-one'" :size="18" /><Shuffle v-else-if="store.playback.mode === 'shuffle'" :size="18" /><Repeat v-else :size="18" /></button>

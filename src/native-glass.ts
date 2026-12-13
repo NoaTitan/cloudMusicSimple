@@ -7,7 +7,36 @@ const surfaces = [
   ['account', '.account-button'],
 ] as const satisfies ReadonlyArray<readonly [GlassSurfaceId, string]>
 
-/** Keep the web wallpaper available to CSS popovers while exposing each native rounded panel. */
+// Cache these bounds in content coordinates. Scrolling only changes their intersection with main.
+const scrollingSurfaces = [
+  ['songs', '.track-table, .empty-state'],
+  ['symbol', '.page-symbol'],
+  ['subscribe', '.playlist-intro-actions .glass'],
+  ['playAll', '.section-actions .secondary-button.glass'],
+  ['refresh', '.refresh-button.glass'],
+] as const satisfies ReadonlyArray<readonly [GlassSurfaceId, string]>
+
+/** Zoom and a window resize can cancel each other out in CSS pixels. Watch the
+ * pixel ratio too, so AppKit still receives a new frame at the final scale. */
+export function onGlassResize(invalidate: () => void, source = window) {
+  let ratio: MediaQueryList
+  function watchRatio() {
+    ratio = source.matchMedia(`(resolution: ${source.devicePixelRatio}dppx)`)
+    ratio.addEventListener('change', rescale, { once: true })
+  }
+  function rescale() {
+    watchRatio()
+    invalidate()
+  }
+  watchRatio()
+  source.addEventListener('resize', invalidate)
+  return () => {
+    ratio.removeEventListener('change', rescale)
+    source.removeEventListener('resize', invalidate)
+  }
+}
+
+/** Expose only the portions of native underlays visible in the window. */
 function wallpaperClip({ viewportWidth, viewportHeight }: GlassLayout, regions: GlassRegion[]) {
   const outlines = [`M 0 0 h ${viewportWidth} v ${viewportHeight} H 0 Z`]
   for (const { x, y, width, height, radius } of regions) {
@@ -33,44 +62,71 @@ export function useNativeGlass(
   const ready = ref(false)
   const bridge = window.desktopWindow
   let observer: ResizeObserver | undefined
-  let observedPage: Element | null = null
+  let structure: MutationObserver | undefined
+  let stopResize: (() => void) | undefined
+  const observed = new Set<Element>()
+  let fixed: GlassRegion[] | undefined
+  let scrolling: GlassRegion[] = []
+  let viewport: HTMLElement | null = null
+  let clip: DOMRect | undefined
   let frame = 0
+  let retries = 0
   let lastLayout = 'null'
   let revision = 0
 
-  function measure(root: HTMLElement): GlassLayout | null {
+  function readRegion(node: HTMLElement, id: GlassSurfaceId, scroll = 0): GlassRegion {
+    const { x, y, width, height } = node.getBoundingClientRect()
+    const radius = parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0
+    return { id, x, y: y + scroll, width, height, radius, dark: true }
+  }
+
+  function cacheLayout(root: HTMLElement) {
     const regions: GlassRegion[] = []
+    const next = new Set<Element>()
+    viewport = root.querySelector('main')
+    clip = viewport?.getBoundingClientRect()
+    const page = viewport?.firstElementChild
+    if (page) next.add(page)
     for (const [id, selector] of surfaces) {
       const node = root.querySelector<HTMLElement>(selector)
-      if (!node) return null
-      const { x, y, width, height } = node.getBoundingClientRect()
-      // The narrow library layout deliberately hides its sidebar until the drawer opens.
-      if ((!width || !height) && id === 'sidebar') continue
-      if (!width || !height) return null
-      const radius = parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0
-      // The clear material uses light foregrounds on every wallpaper.
-      regions.push({ id, x, y, width, height, radius, dark: true })
+      // A narrow drawer has a live above-page surface, independent of the library stage.
+      if (id === 'sidebar' && (!node || node.classList.contains('nav-open'))) continue
+      if (!node) return
+      const region = readRegion(node, id)
+      if (region.width < 1 || region.height < 1) {
+        if (id === 'sidebar') continue
+        return
+      }
+      regions.push(region)
     }
-    const page = root.querySelector('.music-page')
-    if (page !== observedPage) {
-      if (observedPage) observer?.unobserve(observedPage)
-      if (page) observer?.observe(page)
-      observedPage = page
+    scrolling = []
+    if (page && viewport) {
+      for (const [id, selector] of scrollingSurfaces) {
+        const node = page.querySelector<HTMLElement>(selector)
+        if (!node) continue
+        next.add(node)
+        scrolling.push(readRegion(node, id, viewport.scrollTop))
+      }
     }
-    const card = page?.querySelector<HTMLElement>('.track-table, .empty-state')
-    const viewport = card?.closest('main')
-    if (card && viewport) {
-      // Virtual lists may be thousands of rows tall. Only the slice inside the
-      // scrolling viewport should refract the wallpaper, including at its rounded edge.
-      const bounds = card.getBoundingClientRect()
-      const clip = viewport.getBoundingClientRect()
-      const x = Math.max(bounds.left, clip.left)
-      const y = Math.max(bounds.top, clip.top)
-      const width = Math.min(bounds.right, clip.right) - x
-      const height = Math.min(bounds.bottom, clip.bottom) - y
-      if (width >= 1 && height >= 1) {
-        const radius = Math.min(parseFloat(getComputedStyle(card).borderTopLeftRadius) || 0, width / 2, height / 2)
-        regions.push({ id: 'songs', x, y, width, height, radius, dark: true })
+    // Observe only the page and panel boxes. Recycling virtual rows must not reset the cache.
+    for (const node of observed) if (!next.has(node)) { observer?.unobserve(node); observed.delete(node) }
+    for (const node of next) if (!observed.has(node)) { observer?.observe(node); observed.add(node) }
+    fixed = regions
+  }
+
+  function measure(root: HTMLElement): GlassLayout | null {
+    if (!fixed) cacheLayout(root)
+    if (!fixed) return null
+    const regions = fixed.slice()
+    if (viewport && clip) {
+      const scroll = viewport.scrollTop
+      for (const region of scrolling) {
+        const x = Math.max(region.x, clip.left)
+        const y = Math.max(region.y - scroll, clip.top)
+        const width = Math.min(region.x + region.width, clip.right) - x
+        const height = Math.min(region.y - scroll + region.height, clip.bottom) - y
+        if (width < 1 || height < 1) continue
+        regions.push({ ...region, x, y, width, height, radius: Math.min(region.radius, width / 2, height / 2) })
       }
     }
     return { viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, regions, wallpaper: wallpaper(), veil: veil.value }
@@ -81,7 +137,7 @@ export function useNativeGlass(
     if (!bridge?.setGlass) return
     const root = shell.value
     const layout = enabled.value && root ? measure(root) : null
-    const key = JSON.stringify(layout)
+    const key = layout ? JSON.stringify([layout, devicePixelRatio]) : 'null'
     if (lastLayout === key) return
     lastLayout = key
     if (layout) {
@@ -95,24 +151,40 @@ export function useNativeGlass(
     try {
       const applied = await bridge.setGlass(layout)
       // A completed request from a previous route must not expose the transparent canvas.
-      if (request === revision) ready.value = Boolean(layout && applied && enabled.value)
+      if (request !== revision) return
+      ready.value = Boolean(layout && applied && enabled.value)
     } catch {
-      if (request === revision) ready.value = false
+      if (request !== revision) return
+      ready.value = false
+    }
+    if (ready.value) retries = 0
+    else if (layout && enabled.value) {
+      // Transient failures during window changes must not pin an unsuccessful layout forever.
+      lastLayout = ''
+      if (++retries <= 2) schedule()
     }
   }
 
-  function schedule() {
+  function scheduleScroll() {
     if (bridge?.setGlass && !frame) frame = requestAnimationFrame(update)
   }
 
+  function schedule() {
+    fixed = undefined
+    scheduleScroll()
+  }
+
   function observe() {
+    cancelAnimationFrame(frame)
+    frame = 0
     observer?.disconnect()
-    observedPage = null
+    structure?.disconnect()
+    observed.clear()
+    fixed = undefined
+    retries = 0
     const root = shell.value
     if (!enabled.value || !root) {
-      // Disable immediately so rapid off/on changes cannot reuse an obsolete ready state.
-      ready.value = false
-      cancelAnimationFrame(frame)
+      // AppKit retains an opaque backdrop while these cutouts leave the compositor.
       void update()
       return
     }
@@ -123,6 +195,11 @@ export function useNativeGlass(
         if (node) observer.observe(node)
       }
       // The search form can translate without changing width as its parent animates.
+      const main = root.querySelector('main')
+      if (main) {
+        observer.observe(main)
+        structure?.observe(main, { subtree: true, childList: true })
+      }
       const content = root.querySelector('.main-shell')
       if (content) observer.observe(content)
     }
@@ -131,16 +208,31 @@ export function useNativeGlass(
 
   onMounted(() => {
     if (!bridge?.setGlass) return
+    stopResize = onGlassResize(schedule)
     observer = new ResizeObserver(schedule)
+    // Loading, retry and auth can replace controls with equal-size boxes. Ignore
+    // changes within virtual rows and only invalidate when a surface mounts or leaves.
+    structure = new MutationObserver(records => {
+      for (const record of records) {
+        if (record.target instanceof Element && record.target.closest('.track-table')) continue
+        if ([...record.addedNodes, ...record.removedNodes].some(node =>
+          node instanceof Element && (node.matches('.glass') || node.querySelector('.glass')))) {
+          schedule()
+          break
+        }
+      }
+    })
     observe()
   })
   watch([shell, enabled], observe, { flush: 'post' })
   watch([wallpaper, veil], schedule, { flush: 'post' })
   onBeforeUnmount(() => {
+    stopResize?.()
     observer?.disconnect()
+    structure?.disconnect()
     cancelAnimationFrame(frame)
     revision++
     if (lastLayout !== 'null') void bridge?.setGlass(null).catch(() => undefined)
   })
-  return { ready, schedule }
+  return { ready, schedule, scheduleScroll }
 }

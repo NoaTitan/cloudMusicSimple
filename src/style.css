@@ -662,12 +662,28 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   box-shadow: inset 0 0 0 1px var(--line), 0 2px 5px -2px rgba(0, 0, 0, .14);
 }
 .mac-shell .search-form:focus-within { box-shadow: inset 0 0 0 2px var(--brand); }
-/* The AppKit underlay supplies both the wallpaper and these four materials.
+/* Unsupported macOS builds, reduced transparency, performance mode and a failed
+   panel attachment all keep readable solids. Never layer a CSS blur over AppKit. */
+.app-shell.mac-shell .glass {
+  background: var(--surface);
+  backdrop-filter: none;
+  box-shadow: none;
+  --ink: #1d1d1f;
+  --muted: #5f5f64;
+  --hover: rgb(0 0 0 / 6%);
+  --tone-button: #f0f0f2;
+  --tone-active: #ededf0;
+  --brand-ink: var(--brand);
+  --tone-shadow: none;
+  --track-rest: rgb(0 0 0 / 12%);
+  color: var(--ink);
+  text-shadow: none;
+}
+/* The AppKit underlay supplies both the wallpaper and library materials.
    Leave all web controls above it, including the search field's focus ring. */
 :root:has(.app-shell.native-glass), .app-shell.native-glass { background: transparent; }
 .app-shell.native-glass { isolation: isolate; }
-/* Browser backdrop filters sample web pixels only. Keep their wallpaper everywhere
-   except the four rounded holes through which the native materials are visible. */
+/* Only cut out the visible intersection of each native surface with the scrollport. */
 .native-glass .glass-wallpaper {
   position: fixed;
   inset: 0;
@@ -680,20 +696,28 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   position: absolute;
   inset: 0;
   background: var(--library-wallpaper);
-
 }
-.mac-shell.native-glass :is(.sidebar, .search-form, .account-button, .player, .track-table, .empty-state) {
+.app-shell.mac-shell.native-glass :is(.sidebar:not(.nav-open), .search-form, .account-button, main .glass),
+.overlay-document .mac-shell.native-glass .glass {
   background: transparent;
   backdrop-filter: none;
   box-shadow: none;
 }
-/* Browser fallback when the native overlay is unavailable. */
-.mac-shell.native-glass .account-panel {
-  backdrop-filter: blur(10px) saturate(200%) brightness(1.03);
+/* Press feedback is a flat tint inside a single native surface. */
+.app-shell.mac-shell.native-glass main button.glass:not(:disabled):hover { background: rgb(0 0 0 / 9%); }
+/* A single sampled surface may span both light and dark artwork. Add contrast
+   at the lettering and icons without dimming the native lens. */
+.app-shell.mac-shell.native-glass .glass[data-ink="dark"],
+.overlay-document .mac-shell.native-glass[data-ink="dark"] .glass {
+  --muted: #46464c;
+  --tone-shadow: 0 1px 2px rgb(255 255 255 / 85%), 0 0 3px rgb(255 255 255 / 60%);
+  --icon-shadow: drop-shadow(0 1px 1px rgb(255 255 255 / 70%));
+  text-shadow: var(--tone-shadow);
 }
-/* The same light-ink preset spans the AppKit and web surfaces. Keep contrast
-   at the lettering itself so even pale wallpaper stays visible between labels. */
-.mac-shell.native-glass :is(.sidebar, .search-form, .account-button, .player, .track-table, .empty-state) {
+/* Filled controls already provide contrast independently of the wallpaper. */
+.player-overlay-document .mac-shell.native-glass[data-ink="dark"] .round-play { --icon-shadow: none; }
+.app-shell.mac-shell.native-glass :is(.glass[data-ink="light"], :is(.page-intro, .section-header)[data-ink="light"] .glass),
+.overlay-document .mac-shell.native-glass[data-ink="light"] .glass {
   --ink: #fff;
   --muted: #f1f6f9;
   --brand-ink: #ffacb1;
@@ -704,21 +728,17 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   --tone-button: rgb(255 255 255 / 16%);
   --tone-glow: rgb(255 255 255 / 8%);
   --track-rest: rgb(255 255 255 / 42%);
-  --tone-shadow: 0 1px 2px rgb(0 12 18 / 95%), 0 0 4px rgb(0 12 18 / 80%);
+  --tone-shadow: 0 1px 2px rgb(0 12 18 / 80%), 0 0 3px rgb(0 12 18 / 46%);
+  --icon-shadow: drop-shadow(0 1px 1px rgb(0 12 18 / 75%));
   color: var(--ink);
   text-shadow: var(--tone-shadow);
 }
-/* Bright backdrops normally select dark ink. Preserve the chosen white glyphs
-   there by reinforcing their immediate edge, including on the stock light background. */
-.mac-shell.native-glass :is(.sidebar, .search-form, .account-button, .player, .track-table, .empty-state):not([data-ink="light"]) {
-  --tone-shadow: 0 0 1px #000c12, 0 1px 2px #000c12, 0 0 4px rgb(0 12 18 / 80%);
-}
-.mac-shell.native-glass :is(.sidebar, .search-form, .player, .track-table, .empty-state) :is(button, input) {
+.mac-shell.native-glass .glass :is(button, input) {
   text-shadow: inherit;
 }
 /* SVG strokes and the seek track have no text shadow of their own. */
-.mac-shell.native-glass :is(.sidebar, .search-form, .account-button, .player, .track-table, .empty-state) svg {
-  filter: drop-shadow(0 1px 1px rgb(0 12 18 / 85%));
+.mac-shell.native-glass .glass svg {
+  filter: var(--icon-shadow, none);
 }
 .mac-shell.native-glass .timeline input { box-shadow: 0 0 0 1px rgb(0 12 18 / 34%); }
 .mac-shell.native-glass .search-form:focus-within { box-shadow: inset 0 0 0 2px var(--brand-ink, var(--brand)); }
@@ -783,21 +803,24 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
 }
 
 
-/* Keep the anchor in the main viewport and the controls above AppKit in a clear child view. */
-.account-anchor { visibility: hidden; pointer-events: none; height: 0; padding: 0; }
-html.account-overlay-document, .account-overlay-document body { min-width: 0; background: transparent; overflow: hidden; }
-.account-overlay-document .account-panel.glass {
+/* Keep the layout anchors in the main viewport. Only the controls occupy
+   the transparent child panels above the live AppKit material. */
+.account-anchor, .menu-anchor, .drawer-anchor, .notice-anchor { visibility: hidden; pointer-events: none; }
+.account-anchor, .menu-anchor { height: 0; padding: 0; }
+.notice-anchor { position: absolute; inset: auto 0 calc(100% + 8px); border-radius: var(--radius-control); }
+.mac-shell .sidebar.drawer-anchor { width: min(240px, 81vw); }
+.player-anchor { height: var(--player-height); border-radius: var(--inset-radius); }
+html.overlay-document, .overlay-document body { min-width: 0; background: transparent; overflow: hidden; }
+.overlay-document .mac-shell :is(.account-panel, .queue-panel, .quality-menu, .sidebar, .player-notice).glass {
   position: relative;
   inset: auto;
-  background: transparent;
-  backdrop-filter: none;
-  box-shadow: none;
-  color: var(--ink);
+  margin: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
-
-/* Only the controls occupy the attached panel. AppKit draws the material over the live library. */
-.player-anchor { height: var(--player-height); border-radius: var(--inset-radius); }
-html.player-overlay-document, .player-overlay-document body { min-width: 0; background: transparent; overflow: hidden; }
+.menu-overlay-document .queue-panel ol { max-height: var(--queue-limit); }
+.drawer-overlay-document .mac-shell .sidebar { height: 100vh; overflow: hidden; }
+.overlay-document .glass :is(button, a, input):focus-visible { outline-color: var(--brand-ink); outline-offset: -2px; }
 .player-overlay-document .player { height: 100%; }
 .player-overlay-document [data-keyboard-focus] { outline: 2px solid var(--brand-ink); outline-offset: -2px; }
 
@@ -806,7 +829,11 @@ html.player-overlay-document, .player-overlay-document body { min-width: 0; back
 .mac-shell .now-playing-page:has(.cover-in-flight) { overflow: visible; }
 .now-playing-art.cover-in-flight { transform-origin: top left; z-index: 1; }
 .mac-shell .now-playing-art { position: relative; }
-.now-playing-art .entry-thumbnail { position: absolute; inset: 0; }
+/* The decoded handoff frame may land in either document while the image loads. */
+.entry-thumbnail { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.mac-shell .now-playing .cover-art { position: relative; }
+.mac-shell .pending-artwork { position: absolute; inset: 0; margin: auto; pointer-events: none; }
+.mac-shell .outgoing-cover { position: absolute; inset: 0; pointer-events: none; opacity: 0; }
 
 .mac-shell.now-playing-route .player-wrapper { inset-inline: 14px; bottom: 12px; }
 /* AppKit reads the anchor radius; the controls use the same contour in their own window. */
@@ -836,9 +863,30 @@ html.player-overlay-document, .player-overlay-document body { min-width: 0; back
   .detail-player .player-actions { grid-column: 2; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  /* Resize the real search anchor so that AppKit follows the stretch. A CSS
+     scale alone would leave the specular rim at its old coordinates. */
+  .mac-shell:not(.performance-mode) .search-form { transition: max-width .24s cubic-bezier(.22, .8, .32, 1); }
+  .mac-shell:not(.performance-mode) .search-form:focus-within { max-width: 466px; }
+  .mac-shell:not(.performance-mode) .outgoing-cover { animation: cover-fade .15s ease-out; }
+  .mac-shell:not(.performance-mode) .round-play {
+    transition: transform .22s cubic-bezier(.2, 1.65, .43, 1), background-color .15s;
+  }
+  .mac-shell:not(.performance-mode) .round-play:enabled:active { transform: scale(.9); transition-duration: .08s; }
+  .mac-shell:not(.performance-mode) .round-play svg:not(.player-spinner) { animation: playback-glyph .19s ease-out; }
+  .mac-shell:not(.performance-mode) .like-button { transition: color .15s; }
+  .mac-shell:not(.performance-mode) .like-button svg { transition: fill .15s; }
+  .mac-shell:not(.performance-mode) .like-button[aria-pressed="false"] svg { fill: transparent; }
   .mac-shell.now-playing-route:not(.performance-mode) :is(.now-playing-meta, .now-playing-details) {
     animation: detail-arrive .3s ease-out both;
   }
+  /* The caption starts near the end of the cover flight. Keep the final fade short. */
+  .mac-shell.now-playing-route:not(.performance-mode) .now-playing-meta { animation-duration: .18s; }
+}
+@keyframes cover-fade { from { opacity: 1; } to { opacity: 0; } }
+@keyframes playback-glyph {
+  from { opacity: .55; transform: scale(.75); }
+  68% { opacity: 1; transform: scale(1.06); }
+  to { transform: scale(1); }
 }
 @keyframes detail-arrive {
   from { opacity: 0; transform: translateY(6px); }

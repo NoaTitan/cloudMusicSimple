@@ -4,14 +4,15 @@ import { createRequire } from 'node:module'
 import { extname, join, normalize, sep } from 'node:path'
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray, webContents } from 'electron'
 import { dpapiProtector } from '../server/credential-store.ts'
-import { closeAudio, playerHost, playerOrigin, samplePlayback, serveApi, setPlayerPort, setSessionProtector, warmupPlayer } from '../server/index.ts'
+import { closeAudio, playerHost, playerOrigin, samplePlayback, serveApi, setPlaybackListener, setPlayerPort, setSessionProtector, warmupPlayer } from '../server/index.ts'
 import { electronDevApiPort } from '../server/dev-config.ts'
 import { safeStorageProtector } from './credential-store.ts'
 import { closeDesktopLyrics, getDesktopLyricsWindow, initDesktopLyrics, restoreDesktopLyrics } from './desktop-lyrics.ts'
 import { PlaybackBridge } from './playback-bridge.ts'
 import { rendererUrl } from './renderer-url.ts'
 import { backgroundFile } from '../server/background-file.ts'
-import { accountGlass } from './account-glass.ts'
+import { overlayKinds, type OverlayKind } from '../shared/window-glass.ts'
+import { overlayGlass } from './overlay-glass.ts'
 import { windowGlass, type MacToolbar } from './window-glass.ts'
 
 const contentTypes: Record<string, string> = {
@@ -35,8 +36,7 @@ const isMac = process.platform === 'darwin'
 const hasMacToolbarCorners = isMac && Number.parseInt(process.getSystemVersion(), 10) >= 26
 let windowCornerRadius = isMac ? (hasMacToolbarCorners ? 16 : 10) : 0
 let applyGlass: ReturnType<typeof windowGlass> | undefined
-let playerOverlay: ReturnType<typeof accountGlass> | undefined
-let accountOverlay: ReturnType<typeof accountGlass> | undefined
+const overlays = new Map<OverlayKind, ReturnType<typeof overlayGlass>>()
 let server: Server | undefined
 let window: InstanceType<typeof BrowserWindow> | undefined
 let tray: InstanceType<typeof Tray> | undefined
@@ -44,6 +44,7 @@ let quitting = false
 let shuttingDown = false
 let shutdownComplete = false
 let playbackBridge: PlaybackBridge | undefined
+let pendingSongId: string | null = null
 const trackedPlaybackSenders = new WeakSet<Electron.WebContents>()
 
 /** Serve the built interface from the same origin as the API, so every origin check still holds. */
@@ -109,6 +110,14 @@ function setNativePlaybackVisibility(sender: Electron.WebContents, visible: bool
   if (trackedPlaybackSenders.has(sender)) playbackBridge?.setVisible(sender.id, visible)
 }
 
+// An older load can complete while the user has already picked a different track.
+// Keep this short-lived intent separate from the real mpv state and queue version.
+function previewLyrics(id: string | null) {
+  pendingSongId = id
+  const lyrics = getDesktopLyricsWindow()
+  if (lyrics && !lyrics.isDestroyed() && lyrics.isVisible()) lyrics.webContents.send('desktop-playback:pending', id)
+}
+
 function registerPlaybackBridge() {
   const bridge = new PlaybackBridge({
     sample: samplePlayback,
@@ -118,6 +127,7 @@ function registerPlaybackBridge() {
     },
   })
   playbackBridge = bridge
+  setPlaybackListener(snapshot => bridge.publish(snapshot))
   const track = (sender: Electron.WebContents) => {
     if (trackedPlaybackSenders.has(sender)) return
     trackedPlaybackSenders.add(sender)
@@ -128,9 +138,15 @@ function registerPlaybackBridge() {
     track(event.sender)
     return bridge.subscribe(event.sender.id, false)
   })
+  ipcMain.on('desktop-playback:pending', (event, id: unknown) => {
+    if (!isMainWindowEvent(event)) return
+    if (id === null || (typeof id === 'string' && id.length > 0 && id.length <= 128)) previewLyrics(id)
+  })
   ipcMain.on('desktop-playback:set-visible', (event, visible: unknown) => {
     if (!isPlaybackEvent(event) || typeof visible !== 'boolean') return
     track(event.sender)
+    // A lyrics window opened midway through a switch missed the initial selection.
+    if (visible && event.sender === getDesktopLyricsWindow()?.webContents) event.sender.send('desktop-playback:pending', pendingSongId)
     bridge.setVisible(event.sender.id, visible)
   })
 }
@@ -138,7 +154,8 @@ function registerPlaybackBridge() {
 // Native fullscreen moves the traffic lights into the system toolbar above our content.
 function windowState(target?: BrowserWindow) {
   const fullScreen = target?.isFullScreen() ?? false
-  return { maximized: target?.isMaximized() ?? false, fullScreen, windowCornerRadius: fullScreen ? 0 : windowCornerRadius, glassAvailable: Boolean(target && applyGlass) }
+  const visible = Boolean(target?.isVisible() && !target.isMinimized())
+  return { visible, maximized: target?.isMaximized() ?? false, fullScreen, windowCornerRadius: fullScreen ? 0 : windowCornerRadius, glassAvailable: Boolean(target && applyGlass) }
 }
 
 function sendWindowState() {
@@ -193,10 +210,10 @@ function registerWindowControls() {
   })
   ipcMain.handle('window:get-state', event => windowState(isMainWindowEvent(event) ? window : undefined))
   ipcMain.handle('window:position-overlay', (event, kind, bounds) => {
-    const overlay = kind === 'player' ? playerOverlay : kind === 'account' ? accountOverlay : undefined
+    const overlay = overlays.get(kind)
     if (!isMainWindowEvent(event) || !overlay) return false
     if (bounds === null) {
-      overlay.close()
+      overlay.dismiss()
       return true
     }
     return overlay.position(bounds)
@@ -233,12 +250,10 @@ function createWindow() {
       const attachToolbar: MacToolbar = createRequire(import.meta.url)(join(directory, 'window-toolbar.node'))
       const handle = created.getNativeWindowHandle()
       attachToolbar(handle)
-      if (typeof attachToolbar.setGlass === 'function') {
+      // A build made with an older SDK exports the entry point but has no glass implementation.
+      if (attachToolbar.setOverlayGlass && attachToolbar.setGlass?.(handle, [], { veil: 0, zoom: 1 })) {
         applyGlass = windowGlass(attachToolbar, handle, async () => (await backgroundFile.load())?.data ?? null, () => !created.isDestroyed())
-      }
-      if (attachToolbar.setAccountGlass) {
-        accountOverlay = accountGlass(created, attachToolbar)
-        playerOverlay = accountGlass(created, attachToolbar, 'player')
+        for (const kind of overlayKinds) overlays.set(kind, overlayGlass(created, attachToolbar, kind))
       }
       windowCornerRadius = 26
     } catch (error) {
@@ -260,7 +275,6 @@ function createWindow() {
   created.on('ready-to-show', sendWindowState)
   created.on('maximize', sendWindowState)
   created.on('unmaximize', sendWindowState)
-  created.on('restore', sendWindowState)
   created.on('enter-full-screen', sendWindowState)
   created.on('leave-full-screen', sendWindowState)
   created.on('close', event => {
@@ -268,16 +282,22 @@ function createWindow() {
     event.preventDefault()
     created.hide()
   })
-  // Native hide/minimize events are authoritative even when a renderer is busy.
-  created.on('hide', () => setNativePlaybackVisibility(created.webContents, false))
-  created.on('show', () => setNativePlaybackVisibility(created.webContents, true))
-  created.on('minimize', () => setNativePlaybackVisibility(created.webContents, false))
-  created.on('restore', () => setNativePlaybackVisibility(created.webContents, true))
+  // Native hide/minimize events are authoritative even when Chromium still
+  // reports a visible document. Stop the sampler and the renderer clock together.
+  function syncVisibility() {
+    setNativePlaybackVisibility(created.webContents, created.isVisible() && !created.isMinimized())
+    sendWindowState()
+  }
+  created.on('hide', syncVisibility)
+  created.on('show', syncVisibility)
+  created.on('minimize', syncVisibility)
+  created.on('restore', syncVisibility)
   created.on('page-title-updated', event => event.preventDefault())
   created.webContents.setWindowOpenHandler(({ url, frameName }) => {
     if (url === 'about:blank') {
       const currentPage = created.webContents.getURL().split('#')[0]
-      const overlay = frameName === 'cloudmusic-account' ? accountOverlay : frameName === 'cloudmusic-player' ? playerOverlay : undefined
+      const kind = overlayKinds.find(name => frameName === 'cloudmusic-' + name)
+      const overlay = kind && overlays.get(kind)
       if (overlay && currentPage === rendererUrl('/')) {
         return { action: 'allow', createWindow: overlay.create, overrideBrowserWindowOptions: { transparent: true, backgroundColor: '#00000000', webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } } }
       }
@@ -286,12 +306,18 @@ function createWindow() {
     void shell.openExternal(url)
     return { action: 'deny' }
   })
+  // A reloaded or crashed renderer cannot send its usual completion message.
+  const clearPreview = () => { if (pendingSongId && window === created) previewLyrics(null) }
+  created.webContents.on('did-start-navigation', event => {
+    if (event.isMainFrame && !event.isSameDocument) clearPreview()
+  })
+  created.webContents.on('render-process-gone', clearPreview)
   void created.loadURL(rendererUrl('/'))
   created.on('closed', () => {
     clearTimeout(showFallback)
     if (window !== created) return
-    playerOverlay = undefined
-    accountOverlay = undefined
+    clearPreview()
+    overlays.clear()
     applyGlass = undefined
     window = undefined
   })
@@ -301,6 +327,7 @@ async function shutdown() {
   if (shuttingDown) return
   shuttingDown = true
   await closeDesktopLyrics()
+  setPlaybackListener(undefined)
   playbackBridge?.close()
   playbackBridge = undefined
   closeAudio()

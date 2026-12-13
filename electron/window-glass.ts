@@ -1,9 +1,9 @@
-import type { AccountGlassBounds, GlassLayout, GlassRegion } from '../shared/window-glass.ts'
+import { glassSurfaceIds, type OverlayGlassBounds, type GlassLayout, type GlassRegion, type OverlayKind } from '../shared/window-glass.ts'
 
 type GlassBackdrop = { veil: number, zoom: number, image?: Buffer | null }
 export interface MacToolbar {
   (handle: Buffer): void
-  setAccountGlass?(handle: Buffer, bounds: AccountGlassBounds | null, player?: boolean): boolean
+  setOverlayGlass?(handle: Buffer, bounds: OverlayGlassBounds | null, kind: OverlayKind, controls?: Buffer): boolean
   setGlass(handle: Buffer, regions: GlassRegion[], backdrop: GlassBackdrop): boolean
 }
 
@@ -18,10 +18,10 @@ function validLayout(value: GlassLayout) {
   if (!finite(value.viewportWidth, 1, 32768) || !finite(value.viewportHeight, 1, 32768) ||
       !finite(value.veil, 0, 0.8) || typeof value.wallpaper !== 'string' ||
       (value.wallpaper !== '' && !wallpaperRevision.test(value.wallpaper)) ||
-      !Array.isArray(value.regions) || !value.regions.length || value.regions.length > 5) return false
+      !Array.isArray(value.regions) || !value.regions.length || value.regions.length > glassSurfaceIds.length) return false
   const ids = new Set<string>()
   for (const region of value.regions) {
-    if (!region || !['sidebar', 'search', 'account', 'player', 'songs'].includes(region.id) ||
+    if (!region || !glassSurfaceIds.includes(region.id) ||
         ids.has(region.id) || typeof region.dark !== 'boolean' ||
         !finite(region.x, -value.viewportWidth, value.viewportWidth) ||
         !finite(region.y, -value.viewportHeight, value.viewportHeight) ||

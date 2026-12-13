@@ -254,11 +254,23 @@ export interface PlaybackSnapshot extends Playback {
 /** A poll omits the queue when the client already holds this version. */
 export type PlaybackPoll = Omit<PlaybackSnapshot, 'queue'> & { queue?: Song[] }
 
+// Check the active item in constant time. Never walk a long playlist on each tick.
+function matchesQueue(current: Playback & { queueVersion?: string }, next: PlaybackPoll) {
+  return next.queueVersion === current.queueVersion && next.index < current.queue.length &&
+    (!next.song || (current.queue.length > 0 && (next.index < 0 || current.queue[next.index]?.id === next.song.id)))
+}
+
+/** IPC can skip the full packet during a seek. A version is valid only alongside its queue. */
+export function needsPlaybackQueue(current: Playback & { queueVersion?: string }, next: PlaybackPoll) {
+  return !next.queue && !matchesQueue(current, next)
+}
+
 /** Reuse stable queue and song objects when a poll only advances playback metadata. */
 export function mergePlaybackSnapshot(current: Playback & { queueVersion?: string }, next: PlaybackPoll): PlaybackSnapshot {
-  const sameQueue = next.queueVersion === current.queueVersion
-  const queue = sameQueue ? current.queue : next.queue ?? []
-  const song = next.song && current.song?.id === next.song.id ? current.song : next.song
+  if (needsPlaybackQueue(current, next)) return { ...current, queueVersion: current.queueVersion ?? '' }
+  // Also repair a previously truncated queue if a full packet repeats its version.
+  const queue = next.queue && (!matchesQueue(current, next) || current.queue.length !== next.queue.length) ? next.queue : current.queue
+  const song = next.song && current.song?.id === next.song.id && current.song.availability === next.song.availability ? current.song : next.song
   return { ...next, queue, song }
 }
 

@@ -11,20 +11,27 @@ import { ServiceError } from './player.ts'
 type CommandValue = string | number | boolean
 
 /** Finder supplies a minimal PATH, so prefer the bundled macOS executable and its adjacent libraries. */
-function mpvExecutable() {
+function mpvLaunch() {
   const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
   const portable = process.env.PORTABLE_EXECUTABLE_DIR
   const mac = process.platform === 'darwin'
   const executable = mac ? join('mpv.app', 'Contents', 'MacOS', 'mpv') : 'mpv.exe'
+  const bundled = resources ? join(resources, 'mpv', executable) : undefined
   const candidates = [
     process.env.CLOUDMUSIC_MPV,
     portable ? join(portable, 'mpv', executable) : undefined,
-    resources ? join(resources, 'mpv', executable) : undefined,
+    bundled,
     join(dirname(fileURLToPath(import.meta.url)), '..', '.local', mac ? 'mpv-macos' : 'mpv', executable),
   ]
-  return candidates.find((candidate): candidate is string => typeof candidate === 'string' && existsSync(candidate)) ?? 'mpv'
+  const file = candidates.find((candidate): candidate is string => typeof candidate === 'string' && existsSync(candidate)) ?? 'mpv'
+  // macOS re-encodes the Now Playing image on time updates. Give our bundled
+  // audio-only mpv a small local cover instead of its full-size Quick Look
+  // thumbnail. Custom executables and Windows retain their original options.
+  const cover = mac && file === bundled && resources ? join(resources, 'assets', 'brand-logo.png') : undefined
+  const options = cover && existsSync(cover) ? ['--cover-art-file=' + cover] : []
+  return { file, options }
 }
-export type MpvEvent = { event: string; reason?: string }
+export type MpvEvent = { event: string; reason?: string; playlist_entry_id?: number }
 
 export class Mpv {
   private child?: ChildProcess
@@ -75,8 +82,10 @@ export class Mpv {
   private async start() {
     const name = 'CloudMusicSimple-' + randomUUID()
     const address = process.platform === 'win32' ? '\\\\.\\pipe\\' + name : join(tmpdir(), name)
-    const child = spawn(mpvExecutable(), [
+    const { file, options } = mpvLaunch()
+    const child = spawn(file, [
       '--idle=yes', '--no-config', '--no-terminal', '--no-video', '--force-window=no', '--tls-verify=yes', '--volume=100',
+      ...options,
       '--input-ipc-server=' + address,
     ], { windowsHide: true, stdio: 'ignore' })
     this.child = child

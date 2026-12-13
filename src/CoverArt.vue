@@ -3,8 +3,9 @@ import { computed, shallowRef, watch } from 'vue'
 import { Music2 } from 'lucide-vue-next'
 import type { Artwork } from '../shared/music'
 import { coverThumbnail } from './artwork-url'
+import PlayingArtwork from './PlayingArtwork.vue'
 
-const props = defineProps<{ artwork?: Artwork; priority?: boolean }>()
+const props = defineProps<{ artwork?: Artwork; priority?: boolean; eager?: boolean; animate?: boolean }>()
 const original = computed(() => props.artwork?.url)
 const thumbnail = computed(() => original.value ? coverThumbnail(original.value) : undefined)
 const failed = shallowRef<string[]>([])
@@ -22,7 +23,10 @@ function onError(event: Event) {
 
 <template>
   <span class="cover-art" aria-hidden="true">
-    <img v-if="source" :key="source" :src="source" alt="" :loading="priority ? 'eager' : 'lazy'" decoding="async" @error="onError" />
+    <!-- Only the playing cover needs a transition. Decode virtual overscan immediately. -->
+    <PlayingArtwork v-if="source && animate" :src="source" alt="" @error="onError" />
+    <img v-else-if="source" :key="source" :src="source" alt="" :loading="priority || eager ? 'eager' : 'lazy'"
+      :fetchpriority="priority ? 'high' : 'auto'" decoding="async" @error="onError" />
     <Music2 v-else :size="19" :stroke-width="1.6" />
   </span>
 </template>

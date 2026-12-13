@@ -161,7 +161,7 @@ static NSString *panelID(napi_env env, napi_value item) {
   if (napi_get_named_property(env, item, "id", &value) != napi_ok ||
       napi_get_value_string_utf8(env, value, identifier, sizeof(identifier), &count) != napi_ok) return nil;
   NSString *name = [NSString stringWithUTF8String:identifier];
-  return [@[@"sidebar", @"search", @"account", @"player", @"songs"] containsObject:name] ? name : nil;
+  return [@[@"sidebar", @"search", @"account", @"player", @"songs", @"symbol", @"subscribe", @"playAll", @"refresh"] containsObject:name] ? name : nil;
 }
 
 // Copy image bytes only on a wallpaper change. Geometry-only updates must not restart a GIF.
@@ -195,17 +195,22 @@ API_AVAILABLE(macos(26.0))
 static BOOL syncGlass(napi_env env, napi_value args[]) {
   NSView *content = contentView(env, args[0]);
   uint32_t length;
-  if (!content || napi_get_array_length(env, args[1], &length) != napi_ok || length > 5) return NO;
+  if (!content || napi_get_array_length(env, args[1], &length) != napi_ok || length > 9) return NO;
   BOOL enabled = length > 0 && !flag(env, args[2], "immersive");
   CloudMusicGlassStage *stage = glassStage(content, enabled);
+  if (!enabled) {
+    // AppKit and Chromium present independently. Keep the last opaque wallpaper
+    // under the web view so a frame of late/early cutouts cannot expose black.
+    // Suspend expensive materials and animated wallpapers behind the detail page.
+    for (NSGlassEffectView *panel in stage.panels.allValues) panel.hidden = YES;
+    stage.backdrop.wallpaper.animates = NO;
+    return YES;
+  }
   if (stage && !updateBackdrop(stage.backdrop, env, args[2])) {
     stage.hidden = YES;
     return NO;
   }
-  if (!enabled) {
-    stage.hidden = YES;
-    return YES;
-  }
+  if (!stage.backdrop.wallpaper.animates) stage.backdrop.wallpaper.animates = YES;
   NSMutableSet<NSString *> *visible = [NSMutableSet set];
   for (uint32_t i = 0; i < length; i++) {
     napi_value item;
@@ -216,10 +221,8 @@ static BOOL syncGlass(napi_env env, napi_value args[]) {
     NSGlassEffectView *panel = stage.panels[name];
     if (!panel) {
       panel = [[NSGlassEffectView alloc] initWithFrame:NSZeroRect];
-      // Apply the tuned opacity to AppKit alone so text, artwork and hit targets stay intact.
+      // Preserve the refracting rim on every surface. The renderer adapts contrast on text only.
       panel.style = NSGlassEffectViewStyleClear;
-      // Keep small capsules at full strength: fading the view also fades its refracting rim.
-      if ([name isEqual:@"songs"]) panel.alphaValue = 0.75;
       panel.accessibilityHidden = YES;
       stage.panels[name] = panel;
       // A newly mounted song list must sit below the floating transport regardless of creation order.
@@ -233,51 +236,99 @@ static BOOL syncGlass(napi_env env, napi_value args[]) {
     if (!NSEqualRects(panel.frame, frame)) panel.frame = frame;
     if (panel.cornerRadius != radius) panel.cornerRadius = radius;
     if (![panel.appearance.name isEqual:appearance]) panel.appearance = [NSAppearance appearanceNamed:appearance];
-    panel.hidden = NO;
+    if (panel.hidden) panel.hidden = NO;
     [visible addObject:name];
   }
   for (NSString *name in stage.panels) {
-    if (![visible containsObject:name]) stage.panels[name].hidden = YES;
+    if (!stage.panels[name].hidden && ![visible containsObject:name]) stage.panels[name].hidden = YES;
   }
-  stage.hidden = NO;
+  if (stage.hidden) stage.hidden = NO;
   return YES;
 }
 
-// This surface sits above Chromium's live page. An attached transparent window hosts the
-// interactive account controls, so the glass samples the cover and scrolling rows.
-static const char accountKey = 0, playerKey = 0;
+// Chromium and AppKit can present a frame apart. Scale the menu document in the
+// same Core Animation transaction as its lens, without reflowing any queue rows.
+static void scaleMenuControls(NSView *controls, napi_env env, napi_value bounds) {
+  if (!controls.wantsLayer) controls.wantsLayer = YES;
+  CALayer *layer = controls.layer;
+  CGFloat scale = number(env, bounds, "scale", 1);
+  CGFloat pivot = number(env, bounds, "pivot", .5);
+  CATransform3D transform = CATransform3DMakeScale(scale, scale, 1);
+  // A sublayer transform is relative to the hosting layer's anchor point.
+  transform.m41 = (pivot - layer.anchorPoint.x) * NSWidth(controls.bounds) * (1 - scale);
+  transform.m42 = ((controls.isFlipped ? 1 : 0) - layer.anchorPoint.y) * NSHeight(controls.bounds) * (1 - scale);
+  layer.sublayerTransform = transform;
+}
+
+// The stage is behind Chromium. Floating surfaces instead sample the live composited
+// page (including scrolling rows and lyrics), with only their controls in a child panel.
+static const char overlaysKey = 0;
 API_AVAILABLE(macos(26.0))
-static BOOL positionOverlay(NSView *content, napi_env env, napi_value bounds, BOOL player) {
+static BOOL positionOverlay(NSView *content, napi_env env, napi_value bounds, napi_value kind) {
   if (!content) return NO;
-  const void *key = player ? &playerKey : &accountKey;
-  NSGlassEffectView *glass = objc_getAssociatedObject(content, key);
+  char key[16];
+  if (napi_get_value_string_utf8(env, kind, key, sizeof(key), NULL) != napi_ok) return NO;
+  NSString *name = [NSString stringWithUTF8String:key];
+  NSArray<NSString *> *order = @[@"player", @"notice", @"account", @"menu", @"drawer"];
+  NSUInteger index = [order indexOfObject:name];
+  if (index == NSNotFound) return NO;
+  NSMutableDictionary<NSString *, NSGlassEffectView *> *overlays = objc_getAssociatedObject(content, &overlaysKey);
+  NSGlassEffectView *glass = overlays[name];
   napi_valuetype type;
   napi_typeof(env, bounds, &type);
   if (type == napi_null) {
+    // Keep one detached view for each role. Hidden panels do not sample the page.
     [glass removeFromSuperview];
-    objc_setAssociatedObject(content, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return YES;
   }
-  if (!glass) {
-    // An actual AppKit surface above Chromium samples live artwork and text as the library scrolls.
-    glass = [[CloudMusicTransportGlass alloc] initWithFrame:NSZeroRect];
-    glass.style = NSGlassEffectViewStyleClear;
-    glass.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    glass.accessibilityElement = NO;
-    NSView *account = player ? objc_getAssociatedObject(content, &accountKey) : nil;
-    [content addSubview:glass positioned:account ? NSWindowBelow : NSWindowAbove relativeTo:account];
-    objc_setAssociatedObject(content, key, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  if (!overlays) {
+    overlays = [NSMutableDictionary dictionary];
+    objc_setAssociatedObject(content, &overlaysKey, overlays, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   }
-  // Fading the whole view also fades its specular rim and mixes the original
-  // lyrics back over the refracted ones. Composite the full clear material in detail.
-  BOOL detail = player && flag(env, bounds, "detail");
-  NSAppearanceName appearance = detail ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua;
+  if (!glass) {
+    glass = [[CloudMusicTransportGlass alloc] initWithFrame:NSZeroRect];
+    // A drawer spans both headings and artwork. Regular glass separates those
+    // competing labels while retaining the system's lens and specular edge.
+    glass.style = [name isEqual:@"drawer"] ? NSGlassEffectViewStyleRegular : NSGlassEffectViewStyleClear;
+    glass.wantsLayer = YES;
+    glass.accessibilityHidden = YES;
+    overlays[name] = glass;
+  }
+  if (!glass.superview) {
+    // Preserve stacking even if the transport reattaches after a menu has opened.
+    NSView *above = nil;
+    for (NSUInteger i = index+1; i < order.count; i++) {
+      if (overlays[order[i]].superview) { above = overlays[order[i]]; break; }
+    }
+    [content addSubview:glass positioned:above ? NSWindowBelow : NSWindowAbove relativeTo:above];
+  }
+  // Popovers can straddle a dark banner and a light list. Tint the system glass
+  // opposite the label color instead of fading the whole view and its specular rim.
+  if ([name isEqual:@"menu"] || [name isEqual:@"notice"] || [name isEqual:@"account"]) {
+    BOOL lightInk = flag(env, bounds, "lightInk");
+    NSColor *tint = [NSColor colorWithWhite:lightInk ? 0 : 1 alpha:lightInk ? .12 : .18];
+    if (![glass.tintColor isEqual:tint]) glass.tintColor = tint;
+  }
+  BOOL detail = [name isEqual:@"player"] && flag(env, bounds, "detail");
+  NSAppearanceName appearance = (detail || [name isEqual:@"drawer"]) ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua;
   if (![glass.appearance.name isEqual:appearance]) glass.appearance = [NSAppearance appearanceNamed:appearance];
-  glass.alphaValue = player && !detail ? 0.75 : 1;
   CGFloat width = number(env, bounds, "width", 0), height = number(env, bounds, "height", 0);
   CGFloat y = number(env, bounds, "y", 0);
-  glass.frame = NSMakeRect(number(env, bounds, "x", 0), content.isFlipped ? y : NSHeight(content.bounds)-y-height, width, height);
-  glass.cornerRadius = number(env, bounds, "radius", 22);
+  NSRect frame = NSMakeRect(number(env, bounds, "x", 0), content.isFlipped ? y : NSHeight(content.bounds)-y-height, width, height);
+  CGFloat radius = number(env, bounds, "radius", 22);
+  BOOL changed = !NSEqualSizes(glass.frame.size, frame.size) || glass.cornerRadius != radius;
+  if (!NSEqualRects(glass.frame, frame)) glass.frame = frame;
+  if (glass.cornerRadius != radius) glass.cornerRadius = radius;
+  if (changed) {
+    // A white list and the clear menu can otherwise merge on the stock canvas.
+    // Use the known outline so Core Animation needn't rasterize live text for its shadow.
+    CGPathRef path = CGPathCreateWithRoundedRect(glass.bounds, radius, radius, NULL);
+    glass.layer.shadowPath = path;
+    glass.layer.shadowOffset = CGSizeMake(0, -2);
+    glass.layer.shadowRadius = 9;
+    glass.layer.shadowOpacity = 0.15;
+    CGPathRelease(path);
+  }
   return YES;
 }
 
@@ -296,11 +347,14 @@ static void addString(napi_env env, napi_value record, const char *key, NSString
 API_AVAILABLE(macos(26.0))
 static void inspectPanels(napi_env env, napi_value result, napi_value handle) {
   CloudMusicGlassStage *stage = glassStage(contentView(env, handle), NO);
-  // The detail transport remains visible when the library stage is hidden.
+  // The detail transport remains visible when the library materials are suspended.
   uint32_t index = 0;
   NSMutableDictionary *surfaces = stage && !stage.hidden ? [stage.panels mutableCopy] : [NSMutableDictionary dictionary];
-  surfaces[@"accountPanel"] = objc_getAssociatedObject(contentView(env, handle), &accountKey);
-  surfaces[@"player"] = objc_getAssociatedObject(contentView(env, handle), &playerKey);
+  NSView *content = contentView(env, handle);
+  NSDictionary<NSString *, NSGlassEffectView *> *overlays = objc_getAssociatedObject(content, &overlaysKey);
+  for (NSString *kind in overlays) {
+    if (overlays[kind].superview) surfaces[[kind isEqual:@"account"] ? @"accountPanel" : kind] = overlays[kind];
+  }
   for (NSString *name in [surfaces.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
     NSGlassEffectView *view = surfaces[name];
     if (view.hidden) continue;
@@ -316,9 +370,10 @@ static void inspectPanels(napi_env env, napi_value result, napi_value handle) {
     napi_value nativeGlass, overlay;
     napi_get_boolean(env, [view isKindOfClass:NSGlassEffectView.class], &nativeGlass);
     napi_set_named_property(env, record, "nativeGlass", nativeGlass);
-    napi_get_boolean(env, view.superview == stage.superview && [view.superview.subviews indexOfObject:view] > [view.superview.subviews indexOfObject:stage], &overlay);
+    napi_get_boolean(env, view.superview == content && (!stage || [content.subviews indexOfObject:view] > [content.subviews indexOfObject:stage]), &overlay);
     napi_set_named_property(env, record, "aboveStage", overlay);
-    NSRect frame = [view convertRect:view.bounds toView:stage];
+    NSRect frame = [view convertRect:view.bounds toView:stage ?: content];
+    if (!stage && !content.isFlipped) frame.origin.y = NSHeight(content.bounds) - NSMaxY(frame);
     addNumber(env, record, "x", frame.origin.x);
     addNumber(env, record, "y", frame.origin.y);
     addNumber(env, record, "width", frame.size.width);
@@ -357,16 +412,28 @@ static napi_value inspectGlass(napi_env env, napi_callback_info info) {
   return result;
 }
 
-static napi_value setAccountGlass(napi_env env, napi_callback_info info) {
-  size_t count = 3;
-  napi_value args[3], result;
+static napi_value setOverlayGlass(napi_env env, napi_callback_info info) {
+  size_t count = 4;
+  napi_value args[4], result;
   napi_get_cb_info(env, info, &count, args, NULL, NULL);
   BOOL active = NO;
 #if __has_include(<AppKit/NSGlassEffectView.h>)
   if (@available(macOS 26.0, *)) {
-    bool player = false;
-    if (count == 3) napi_get_value_bool(env, args[2], &player);
-    if (count >= 2) active = positionOverlay(contentView(env, args[0]), env, args[1], player);
+    if (count >= 3) {
+      // Non-menu overlays have no child transform and pass undefined here.
+      bool hasControls = false;
+      if (count == 4) napi_is_buffer(env, args[3], &hasControls);
+      NSView *controls = hasControls ? contentView(env, args[3]) : nil;
+      if (controls) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+      }
+      active = positionOverlay(contentView(env, args[0]), env, args[1], args[2]);
+      if (controls) {
+        if (active) scaleMenuControls(controls, env, args[1]);
+        [CATransaction commit];
+      }
+    }
   }
 #endif
   napi_get_boolean(env, active, &result);
@@ -376,7 +443,7 @@ static napi_value setAccountGlass(napi_env env, napi_callback_info info) {
 void registerWindowGlass(napi_env env, napi_value module) {
   napi_property_descriptor methods[] = {
     { .utf8name = "setGlass", .method = setGlass },
-    { .utf8name = "setAccountGlass", .method = setAccountGlass },
+    { .utf8name = "setOverlayGlass", .method = setOverlayGlass },
     { .utf8name = "inspectGlass", .method = inspectGlass },
   };
   napi_define_properties(env, module, sizeof(methods) / sizeof(methods[0]), methods);

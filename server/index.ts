@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { defaultDesktopLyricsSettings, defaultSoundQuality, maxBackgroundBytes, parsePreferences, type DesktopLyricsSettings, type PlayerAction, type PlayMode, type Preferences, type TrackList } from '../shared/music.ts'
 import { backgroundContentType, backgroundFile, type BackgroundImage } from './background-file.ts'
 import { CommunityMusic } from './community.ts'
+import type { PlaybackListener } from './network-player.ts'
 import { setSessionProtector } from './session-file.ts'
 import { ServiceError } from './player.ts'
 import { mergeSettings, settingsFile, type Settings } from './settings-file.ts'
@@ -54,6 +55,11 @@ export async function saveDesktopLyricsSettings(settings: DesktopLyricsSettings)
 }
 
 export function closeAudio() { community.close() }
+
+/** Deliver controls and mpv events immediately without increasing the fallback sampling rate. */
+export function setPlaybackListener(listener?: PlaybackListener) {
+  community.setPlaybackListener(listener)
+}
 
 /** Bring the player transport up while the interface is idle, so the first song starts without the spawn delay. */
 export async function warmupPlayer() {

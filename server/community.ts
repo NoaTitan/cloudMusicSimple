@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import QRCode from 'qrcode'
 import { defaultSoundQuality, normalizeChorus, type PlayerAction, type PlayMode, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Session, type Song, type SoundQuality, type TrackList } from '../shared/music.ts'
 import { normalizeLyrics } from '../shared/lyrics.ts'
-import { NetworkPlayer, type SoundSource } from './network-player.ts'
+import { NetworkPlayer, type PlaybackListener, type SoundSource } from './network-player.ts'
 import { ServiceError } from './player.ts'
 import { communitySessionFile } from './session-file.ts'
 
@@ -604,6 +604,7 @@ export class CommunityMusic {
   }
 
   playback(queueVersion: string | null) { return this.player.poll(queueVersion) }
+  setPlaybackListener(listener?: PlaybackListener) { this.player.setPlaybackListener(listener) }
   async act(action: PlayerAction, snapshot: boolean) {
     if (action.type === 'heart') return this.startHeart(snapshot)
     if (action.type === 'play' || action.type === 'play-all' || action.type === 'enqueue') await this.ensureTracks(action.ids)
