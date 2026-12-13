@@ -3,7 +3,7 @@ export interface Rect { x: number; y: number; width: number; height: number }
 export interface ToneImage { width: number; height: number; data: Uint8ClampedArray }
 
 export const accountTextSurfaces = '.account-panel :is(.account-title, .account-status, .account-error, .account-qr small, .setting > span:first-child)'
-export const toneSurfaces = '.sidebar, .topbar, .search-form, .account-button, .account-panel, .player, .queue-panel, .player-notice, #main, .track-table, .empty-state, .notice, .section-header, .page-intro, .page-symbol, ' + accountTextSurfaces
+export const toneSurfaces = '.sidebar, .topbar, .search-form, .account-button, .account-panel, .player, .player-anchor, .menu-anchor, .notice-anchor, .queue-panel, .player-notice, #main, .track-table, .empty-state, .notice, .section-header, .page-intro, .page-symbol, ' + accountTextSurfaces
 // These subtrees churn during virtualization but never contain a tone surface themselves.
 const ignoredToneNodes = '.playlist-grid, .playlist-card, .track-row, .sidebar-playlists, .sidebar-playlist-virtual, .sidebar-playlist-row, .lyrics-viewport, .lyrics-list, .lyrics-virtual li, .queue-item, .queue-status, .lyric-translation'
 
@@ -186,7 +186,7 @@ export async function loadToneImage(url: string): Promise<ToneImage | null> {
  * The backdrop is sampled cell by cell, so a panel that spans bright and dark
  * areas is judged by its worst cell instead of by an average that hides both.
  */
-export function applySurfaceTones(shell: HTMLElement, image: ToneImage | null, veil: number, surfaces: string = toneSurfaces) {
+export function applySurfaceTones(shell: HTMLElement, image: ToneImage | null, veil: number, surfaces: string = toneSurfaces, detachedAccount?: HTMLElement) {
   const box = shell.getBoundingClientRect()
   if (!box.width || !box.height) return
   const mapping = image && coverMapping(image.width, image.height, box.width, box.height)
@@ -194,13 +194,23 @@ export function applySurfaceTones(shell: HTMLElement, image: ToneImage | null, v
   const mainBounds = shell.querySelector('#main')?.getBoundingClientRect()
   // A hero scrolled outside the content viewport is hidden behind the header.
   const hero = heroBounds && mainBounds ? intersect(heroBounds, mainBounds) : undefined
-  const accountPanel = shell.querySelector('.account-panel')
+  const accountPanel = (detachedAccount ?? shell).querySelector('.account-panel')
+  // Detached labels report coordinates relative to the AppKit panel, while
+  // the hero and background sampler use coordinates in the main viewport.
+  const origin = detachedAccount && shell.querySelector('.account-anchor')?.getBoundingClientRect()
   const filter = accountPanel?.ownerDocument.defaultView?.getComputedStyle(accountPanel).backdropFilter
   const blur = Number(filter?.match(/blur\(([\d.]+)px\)/)?.[1] ?? 0)
-  for (const element of shell.querySelectorAll<HTMLElement>(surfaces)) {
+  const elements = [...shell.querySelectorAll<HTMLElement>(surfaces)]
+  if (detachedAccount) elements.push(...detachedAccount.querySelectorAll<HTMLElement>(accountTextSurfaces))
+  for (const element of elements) {
     const accountText = accountPanel !== element && accountPanel?.contains(element)
-    const bounds = accountText ? labelBounds(element) : element.getBoundingClientRect()
-    if (!bounds.width || !bounds.height) continue
+    const frame = accountText ? labelBounds(element) : element.getBoundingClientRect()
+    if (!frame.width || !frame.height) continue
+    // A virtual table can be tens of thousands of pixels high. Sampling its offscreen
+    // cells clamps them to the wallpaper edges and flips ink when a menu opens.
+    const scrollingTable = mainBounds && frame.height >= mainBounds.height &&
+      !accountText && element.classList.contains('track-table') && shell.classList.contains('mac-shell')
+    const bounds = scrollingTable ? mainBounds : frame
     const fill = accountText || element.classList.contains('glass') ? glassFill : 0
     // Coarser cells keep contrast decisions while cutting layout work on large glass panels.
     const columns = clamp(Math.round(bounds.width / 36), 1, 10)
@@ -210,12 +220,13 @@ export function applySurfaceTones(shell: HTMLElement, image: ToneImage | null, v
     const luminances: number[] = []
     for (let row = 0; row < rows; row++) {
       for (let column = 0; column < columns; column++) {
-        const left = bounds.left + cellWidth * column
-        const top = bounds.top + cellHeight * row
+        const left = bounds.left + cellWidth * column + (accountText && origin ? origin.x : 0)
+        const top = bounds.top + cellHeight * row + (accountText && origin ? origin.y : 0)
         const centerX = left + cellWidth / 2
         const centerY = top + cellHeight / 2
         let coverage = 0
-        if (hero?.width && hero.height) {
+        // The hero is a sibling above the table and never shows through its rows.
+        if (!scrollingTable && hero?.width && hero.height) {
           if (accountText) {
             // The glass blurs adjacent regions into each label where it crosses the hero edge.
             const sample = { x: left - blur, y: top - blur, width: cellWidth + 2 * blur, height: cellHeight + 2 * blur }
@@ -232,7 +243,8 @@ export function applySurfaceTones(shell: HTMLElement, image: ToneImage | null, v
         luminances.push(relativeLuminance(overWhite(backdrop, fill)))
       }
     }
-    element.dataset.ink = inkForCells(luminances)
+    const ink = inkForCells(luminances)
+    if (element.dataset.ink !== ink) element.dataset.ink = ink
   }
 }
 

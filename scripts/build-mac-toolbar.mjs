@@ -19,7 +19,7 @@ if (process.platform === 'darwin') {
   // A universal Node-API module works both in local Electron and in the arm64 DMG.
   execFileSync('xcrun', [
     '--sdk', sdk, 'clang', '-arch', 'arm64', '-arch', 'x86_64', '-mmacosx-version-min=15.0',
-    '-fobjc-arc', '-bundle', '-undefined', 'dynamic_lookup', '-framework', 'AppKit',
-    '-I', headers, 'electron/macos/window-toolbar.m', '-o', join(output, 'window-toolbar.node'),
+    '-fobjc-arc', '-bundle', '-undefined', 'dynamic_lookup', '-framework', 'AppKit', '-framework', 'QuartzCore',
+    '-I', headers, 'electron/macos/window-toolbar.m', 'electron/macos/window-glass.m', '-o', join(output, 'window-toolbar.node'),
   ], { stdio: 'inherit' })
 }

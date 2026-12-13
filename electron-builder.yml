@@ -32,6 +32,9 @@ mac:
   minimumSystemVersion: '15.0'
   target: dmg
   extraResources:
+    # Keep a small local fallback for mpv's macOS Now Playing artwork.
+    - from: assets/brand-logo.png
+      to: assets/brand-logo.png
     - from: .local/mpv-macos/mpv.app
       to: mpv/mpv.app
     - from: .local/mac-window/window-toolbar.node

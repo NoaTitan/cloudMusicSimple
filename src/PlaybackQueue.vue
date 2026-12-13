@@ -24,8 +24,9 @@ function updateRange() {
   const length = props.queue.length
   const start = Math.min(length, Math.max(0, Math.floor(scrollTop / rowHeight) - overscan))
   const end = Math.min(length, Math.ceil((scrollTop + clientHeight) / rowHeight) + overscan)
-  const active = document.activeElement
-  if (active instanceof HTMLButtonElement && element.contains(active)) {
+  // The native queue lives in another document with its own focus and constructors.
+  const active = element.ownerDocument.activeElement as HTMLElement | null
+  if (active?.matches('button[data-queue-index]') && element.contains(active)) {
     const index = Number(active.dataset.queueIndex)
     // Keep keyboard focus in the queue if scrolling unmounts the focused button.
     if (index < start || index >= end) element.focus({ preventScroll: true })
@@ -70,8 +71,8 @@ async function onKey(event: KeyboardEvent) {
     target = event.shiftKey
       ? Math.ceil((element.scrollTop + element.clientHeight) / rowHeight) - 1
       : Math.floor(element.scrollTop / rowHeight)
-  } else if (event.target instanceof HTMLButtonElement) {
-    target = Number(event.target.dataset.queueIndex) + step
+  } else if ((event.target as HTMLElement)?.matches('button[data-queue-index]')) {
+    target = Number((event.target as HTMLElement).dataset.queueIndex) + step
   } else return
   if (target < 0 || target >= props.queue.length) return
   const top = target * rowHeight
@@ -92,7 +93,8 @@ watch([() => props.currentIndex, () => props.queue[props.currentIndex]?.id], () 
 
 onMounted(() => {
   centerCurrent()
-  observer = new ResizeObserver(onScroll)
+  // The owner may change as the panel is attached. Recenter after its final cap is known.
+  observer = new ResizeObserver(() => centerCurrent())
   if (list.value) observer.observe(list.value)
 })
 
@@ -111,7 +113,7 @@ onBeforeUnmount(() => {
       :aria-posinset="first + offset + 1" :aria-setsize="queue.length">
       <button class="queue-item" :data-queue-index="first + offset" :aria-label="'播放 ' + track.title" :aria-current="first + offset === currentIndex ? 'true' : undefined"
         @click="emit('select', first + offset, track)">
-        <CoverArt :artwork="track.artwork" />
+        <CoverArt :artwork="track.artwork" eager />
         <span><strong>{{ track.title }}</strong><small>{{ track.artist }}</small></span>
         <span v-if="first + offset === currentIndex" class="queue-status">当前</span>
       </button>

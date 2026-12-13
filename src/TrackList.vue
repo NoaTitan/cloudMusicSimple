@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AudioLines, Heart, ListPlus, Play } from 'lucide-vue-next'
 import CoverArt from './CoverArt.vue'
+import { likeFeedback } from './player-feedback'
 import { useMusic } from './store'
 import type { Song } from '../shared/music'
 
@@ -20,13 +21,21 @@ const playableIds = computed(() => props.songs.filter(item => item.availability 
 let viewport: HTMLElement | null | undefined
 let observer: ResizeObserver | undefined
 let frame = 0
+let previousScroll = 0
 
 function updateRange() {
   if (!area.value || !viewport || !virtual.value) return
   const bounds = viewport.getBoundingClientRect()
   const offset = area.value.getBoundingClientRect().top
-  first.value = Math.max(0, Math.min(props.songs.length, Math.floor((bounds.top - offset) / rowHeight) - 3))
-  last.value = Math.max(first.value, Math.min(props.songs.length, Math.ceil((bounds.bottom - offset) / rowHeight) + 3))
+  const delta = viewport.scrollTop - previousScroll
+  previousScroll = viewport.scrollTop
+  // Keep the first trackpad delta covered in either direction. Allow four frames
+  // to fetch and decode upcoming covers, capped so a scrollbar jump stays cheap.
+  const ahead = Math.min(16, Math.ceil(Math.abs(delta) * 4 / rowHeight))
+  const before = Math.max(6, 3 + (delta < 0 ? ahead : 0))
+  const after = Math.max(6, 3 + (delta > 0 ? ahead : 0))
+  first.value = Math.max(0, Math.min(props.songs.length, Math.floor((bounds.top - offset) / rowHeight) - before))
+  last.value = Math.max(first.value, Math.min(props.songs.length, Math.ceil((bounds.bottom - offset) / rowHeight) + after))
 }
 
 function onScroll() {
@@ -75,7 +84,7 @@ function playFrom(song: Song) {
         </span>
         <div class="track-title-cell" role="cell">
           <button class="track-title-button" :aria-label="'播放 ' + song.title" :disabled="song.availability === 'unavailable'" @click="playFrom(song)">
-            <CoverArt :artwork="song.artwork" />
+            <CoverArt :artwork="song.artwork" :eager="virtual" />
             <span class="track-text"><strong>{{ song.title }}</strong><small>{{ song.artist }}</small></span>
           </button>
           <small v-if="song.availability === 'preview'" class="availability">试听</small>
@@ -85,7 +94,7 @@ function playFrom(song: Song) {
         <span class="track-time" role="cell">{{ time(song.duration) }}</span>
         <div class="track-actions" role="cell">
           <button class="icon-button row-play" tabindex="-1" :aria-label="'开始播放 ' + song.title" :disabled="song.availability === 'unavailable'" @click="playFrom(song)"><Play :size="16" /></button>
-          <button v-if="store.authenticated" class="icon-button like-button" :aria-pressed="store.liked.has(song.id)" :aria-label="(store.liked.has(song.id) ? '取消喜欢 ' : '喜欢 ') + song.title" @click="store.setLiked(song.id, !store.liked.has(song.id))"><Heart :size="16" :fill="store.liked.has(song.id) ? 'currentColor' : 'none'" /></button>
+          <button v-if="store.authenticated" class="icon-button like-button" :aria-pressed="store.liked.has(song.id)" :aria-label="(store.liked.has(song.id) ? '取消喜欢 ' : '喜欢 ') + song.title" @click="likeFeedback($event, store.preferences); store.setLiked(song.id, !store.liked.has(song.id))"><Heart :size="16" :fill="store.liked.has(song.id) ? 'currentColor' : 'none'" /></button>
           <button class="icon-button" :aria-label="'下一首播放 ' + song.title" title="下一首播放" :disabled="song.availability === 'unavailable'" @click="store.act({ type: 'enqueue', ids: [song.id] })"><ListPlus :size="16" /></button>
         </div>
       </div>

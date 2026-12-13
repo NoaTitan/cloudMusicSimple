@@ -47,12 +47,13 @@ img { display: block; max-width: 100%; }
   height: 100dvh;
   overflow: hidden;
   /* Cap the tint on wide screens and shrink each patch on smaller viewports. */
-  background:
+  --library-wallpaper:
     var(--app-veil, none),
     var(--app-background, none),
     radial-gradient(ellipse min(210px, 33vw) min(155px, 28vh) at top left, rgba(194, 12, 12, .30), transparent),
     radial-gradient(ellipse min(220px, 33vw) min(165px, 28vh) at bottom right, rgba(150, 8, 8, .28), transparent),
     var(--page);
+  background: var(--library-wallpaper);
 }
 .desktop-shell { --titlebar-height: 36px; --titlebar-gap: 12px; }
 .titlebar {
@@ -390,7 +391,9 @@ img { display: block; max-width: 100%; }
 .now-playing-details { width: 100%; min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 0 clamp(24px, 4vw, 64px); }
 .now-playing-meta { width: 100%; max-width: 520px; padding-inline: 24px; flex: none; text-align: center; }
 .now-playing-meta h1 { margin: 0; font-size: clamp(26px, 3vw, 38px); line-height: 1.2; font-weight: 700; }
-.now-playing-meta p { margin: 9px 0 0; color: rgba(255, 255, 255, .68); font-size: 14px; }
+.now-playing-meta p { display: flex; justify-content: center; gap: 12px; margin: 9px 0 0; color: rgba(255, 255, 255, .68); font-size: 14px; }
+/* Truncate each field separately so a long album title still leaves its artist visible. */
+.now-playing-meta p > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lyrics-viewport { position: relative; flex: 1; width: 100%; max-width: 520px; min-height: 0; margin-inline: auto; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; -webkit-mask-image: linear-gradient(transparent, #000 10%, #000 90%, transparent); mask-image: linear-gradient(transparent, #000 10%, #000 90%, transparent); }
 .lyrics-viewport::-webkit-scrollbar { display: none; }
 /* Keep long, scaled rows clear of the scroll viewport's horizontal edges. */
@@ -514,6 +517,19 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
 .performance-mode.now-playing-route::before { filter: none; opacity: .35; }
 .performance-mode *, .performance-mode *::before, .performance-mode *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 .performance-setting small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.4; }
+.performance-setting { gap: 12px; cursor: pointer; }
+/* Keep the native input as the hit target in both the main window and the account panel. */
+.performance-setting input[role="switch"] {
+  appearance: none; flex: none; display: flex; align-items: center;
+  width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 10px;
+  background: var(--muted); cursor: pointer;
+}
+.performance-setting input[role="switch"]::before { content: ''; width: 16px; height: 16px; border-radius: 50%; background: #fff; }
+.performance-setting input[role="switch"]:checked { justify-content: flex-end; background: var(--brand); }
+@media (forced-colors: active) {
+  .performance-setting input[role="switch"] { appearance: auto; }
+  .performance-setting input[role="switch"]::before { content: none; }
+}
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 @media (prefers-reduced-transparency: reduce) { .glass { background: #ffffff; backdrop-filter: none; } }
 
@@ -577,7 +593,6 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   .now-playing-details { height: auto; min-height: 0; padding: 0; }
   .now-playing-meta { padding-inline: 0; }
   .now-playing-meta h1 { font-size: 24px; }
-  .now-playing-meta p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lyrics-list { padding-block: 22vh; gap: 14px; }
   .lyrics-list li { font-size: 16px; }
 }
@@ -593,7 +608,7 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   --window-radius: 26px;
   --inset-radius: max(0px, calc(var(--window-radius) - var(--edge)));
   --library-column-gap: 24px;
-  --library-player-gap: 20px;
+  --library-player-inset: 20px;
   --library-toolbar-gap: 16px;
   --daily-heading-gap: 22px;
   --player-gap: var(--edge);
@@ -623,13 +638,32 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   app-region: drag;
 }
 @media (min-width: 701px) {
-  /* Library gutters are independent of the native window inset and the popover anchors. */
-  .mac-shell:not(.now-playing-route) :is(.main-shell, .sidebar) {
-    bottom: calc(var(--edge) + var(--player-height) + var(--library-player-gap));
+  /* The library scrolls behind the transport, while the sidebar keeps its own scrollport. */
+  .mac-shell:not(.now-playing-route) {
+    --library-start: calc(var(--edge) + var(--sidebar-width) + var(--library-column-gap));
+    --workspace-bottom: calc(var(--library-player-inset) + var(--player-height) + var(--player-gap));
   }
+  .mac-shell:not(.now-playing-route) .sidebar { bottom: var(--edge); }
   .mac-shell:not(.now-playing-route) .main-shell {
-    left: calc(var(--edge) + var(--sidebar-width) + var(--library-column-gap));
+    left: var(--library-start);
+    bottom: 0;
     row-gap: var(--library-toolbar-gap);
+  }
+  .mac-shell:not(.now-playing-route) #main {
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+    scroll-padding-bottom: var(--workspace-bottom);
+  }
+  /* End-of-list travel lets the last row and its keyboard actions clear the floating bar. */
+  .mac-shell .music-page { padding-bottom: var(--workspace-bottom); }
+  .mac-shell:not(.now-playing-route) .player-wrapper {
+    left: var(--library-start);
+    right: var(--edge);
+    bottom: var(--library-player-inset);
+    transition: left var(--sidebar-transition-duration) ease;
+  }
+  .mac-shell:not(.now-playing-route) .player {
+    grid-template-columns: minmax(0, 1fr) min(40%, 470px) minmax(max-content, 1fr);
   }
   .mac-shell .hero { min-height: 176px; }
 }
@@ -642,7 +676,90 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   box-shadow: inset 0 0 0 1px var(--line), 0 2px 5px -2px rgba(0, 0, 0, .14);
 }
 .mac-shell .search-form:focus-within { box-shadow: inset 0 0 0 2px var(--brand); }
-.mac-shell .account-button .avatar { border-radius: var(--radius-panel); }
+/* Unsupported macOS builds, reduced transparency, performance mode and a failed
+   panel attachment all keep readable solids. Never layer a CSS blur over AppKit. */
+.app-shell.mac-shell .glass {
+  background: var(--surface);
+  backdrop-filter: none;
+  box-shadow: none;
+  --ink: #1d1d1f;
+  --muted: #5f5f64;
+  --hover: rgb(0 0 0 / 6%);
+  --tone-button: #f0f0f2;
+  --tone-active: #ededf0;
+  --brand-ink: var(--brand);
+  --tone-shadow: none;
+  --track-rest: rgb(0 0 0 / 12%);
+  color: var(--ink);
+  text-shadow: none;
+}
+/* The AppKit underlay supplies both the wallpaper and library materials.
+   Leave all web controls above it, including the search field's focus ring. */
+:root:has(.app-shell.native-glass), .app-shell.native-glass { background: transparent; }
+.app-shell.native-glass { isolation: isolate; }
+/* Only cut out the visible intersection of each native surface with the scrollport. */
+.native-glass .glass-wallpaper {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  clip-path: var(--glass-wallpaper-clip);
+}
+.glass-wallpaper::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--library-wallpaper);
+}
+.app-shell.mac-shell.native-glass :is(.sidebar:not(.nav-open), .search-form, .account-button, main .glass),
+.overlay-document .mac-shell.native-glass .glass {
+  background: transparent;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+/* Press feedback is a flat tint inside a single native surface. */
+.app-shell.mac-shell.native-glass main button.glass:not(:disabled):hover { background: rgb(0 0 0 / 9%); }
+/* A single sampled surface may span both light and dark artwork. Add contrast
+   at the lettering and icons without dimming the native lens. */
+.app-shell.mac-shell.native-glass .glass[data-ink="dark"],
+.overlay-document .mac-shell.native-glass[data-ink="dark"] .glass {
+  --muted: #46464c;
+  --tone-shadow: 0 1px 2px rgb(255 255 255 / 85%), 0 0 3px rgb(255 255 255 / 60%);
+  --icon-shadow: drop-shadow(0 1px 1px rgb(255 255 255 / 70%));
+  text-shadow: var(--tone-shadow);
+}
+/* Filled controls already provide contrast independently of the wallpaper. */
+.player-overlay-document .mac-shell.native-glass[data-ink="dark"] .round-play { --icon-shadow: none; }
+.app-shell.mac-shell.native-glass :is(.glass[data-ink="light"], :is(.page-intro, .section-header)[data-ink="light"] .glass),
+.overlay-document .mac-shell.native-glass[data-ink="light"] .glass {
+  --ink: #fff;
+  --muted: #f1f6f9;
+  --brand-ink: #ffacb1;
+  --line: rgb(255 255 255 / 30%);
+  --row-line: rgb(255 255 255 / 14%);
+  --hover: rgb(255 255 255 / 10%);
+  --tone-active: rgb(255 255 255 / 16%);
+  --tone-button: rgb(255 255 255 / 16%);
+  --tone-glow: rgb(255 255 255 / 8%);
+  --track-rest: rgb(255 255 255 / 42%);
+  --tone-shadow: 0 1px 2px rgb(0 12 18 / 80%), 0 0 3px rgb(0 12 18 / 46%);
+  --icon-shadow: drop-shadow(0 1px 1px rgb(0 12 18 / 75%));
+  color: var(--ink);
+  text-shadow: var(--tone-shadow);
+}
+.mac-shell.native-glass .glass :is(button, input) {
+  text-shadow: inherit;
+}
+/* SVG strokes and the seek track have no text shadow of their own. */
+.mac-shell.native-glass .glass svg {
+  filter: var(--icon-shadow, none);
+}
+.mac-shell.native-glass .timeline input { box-shadow: 0 0 0 1px rgb(0 12 18 / 34%); }
+.mac-shell.native-glass .search-form:focus-within { box-shadow: inset 0 0 0 2px var(--brand-ink, var(--brand)); }
+.mac-shell.native-glass :is(.account-button, .search-form button, .sidebar button, .sidebar a, .player button, .player a, .player input):focus-visible {
+  outline-color: var(--brand-ink, var(--brand));
+}
+.mac-shell .account-button .avatar { border-radius: 50%; }
 .mac-shell .hero:first-child { margin-top: 0; }
 /* Shift the header half a point within the same band to center the visible Chinese glyphs. */
 .mac-shell .daily-tracks { margin-top: calc(var(--daily-heading-gap) - .5px); }
@@ -672,7 +789,7 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
 @media (max-width: 900px), (max-height: 620px) {
   .mac-shell {
     --library-column-gap: 12px;
-    --library-player-gap: 12px;
+    --library-player-inset: 12px;
     --library-toolbar-gap: 12px;
     --daily-heading-gap: 14px;
   }
@@ -689,7 +806,6 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   .mac-shell .now-playing-left { min-height: 0; gap: 16px; }
   .mac-shell .now-playing-art { width: min(calc(100% - 48px), 42vh, 240px); }
   .mac-shell .now-playing-meta h1 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .mac-shell .now-playing-meta p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 @media (max-width: 700px) {
   /* At high display zoom the sidebar becomes a drawer; its lights stay in the window. */
@@ -698,4 +814,95 @@ input[type="range"]::-moz-range-thumb { width: 9px; height: 9px; border-radius: 
   .mac-shell:not(.now-playing-route) .main-shell { left: var(--edge); }
   .mac-shell .topbar { padding-left: var(--traffic-lights-width); gap: 6px; }
   .mac-shell .search-form { min-width: 0; }
+}
+
+
+/* Keep the layout anchors in the main viewport. Only the controls occupy
+   the transparent child panels above the live AppKit material. */
+.account-anchor, .menu-anchor, .drawer-anchor, .notice-anchor { visibility: hidden; pointer-events: none; }
+.account-anchor, .menu-anchor { height: 0; padding: 0; }
+.notice-anchor { position: absolute; inset: auto 0 calc(100% + 8px); border-radius: var(--radius-control); }
+.mac-shell .sidebar.drawer-anchor { width: min(240px, 81vw); }
+.player-anchor { height: var(--player-height); border-radius: var(--inset-radius); }
+html.overlay-document, .overlay-document body { min-width: 0; background: transparent; overflow: hidden; }
+.overlay-document .mac-shell :is(.account-panel, .queue-panel, .quality-menu, .sidebar, .player-notice).glass {
+  position: relative;
+  inset: auto;
+  margin: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.menu-overlay-document .queue-panel ol { max-height: var(--queue-limit); }
+.drawer-overlay-document .mac-shell .sidebar { height: 100vh; overflow: hidden; }
+.overlay-document .glass :is(button, a, input):focus-visible { outline-color: var(--brand-ink); outline-offset: -2px; }
+.player-overlay-document .player { height: 100%; }
+.player-overlay-document [data-keyboard-focus] { outline: 2px solid var(--brand-ink); outline-offset: -2px; }
+
+/* Let the incoming cover cross the normal bottom clip only during its flight. */
+.mac-shell.now-playing-route #main:has(.cover-in-flight),
+.mac-shell .now-playing-page:has(.cover-in-flight) { overflow: visible; }
+.now-playing-art.cover-in-flight { transform-origin: top left; z-index: 1; }
+.mac-shell .now-playing-art { position: relative; }
+/* The decoded handoff frame may land in either document while the image loads. */
+.entry-thumbnail { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.mac-shell .now-playing .cover-art { position: relative; }
+.mac-shell .pending-artwork { position: absolute; inset: 0; margin: auto; pointer-events: none; }
+.mac-shell .outgoing-cover { position: absolute; inset: 0; pointer-events: none; opacity: 0; }
+
+.mac-shell.now-playing-route .player-wrapper { inset-inline: 14px; bottom: 12px; }
+/* AppKit reads the anchor radius; the controls use the same contour in their own window. */
+.mac-shell .player-anchor, .mac-shell .player { border-radius: 32px; }
+/* The detached controls live in their own document. Mark the footer itself so
+   its grid can center transport regardless of the number of trailing buttons. */
+.mac-shell .player.detail-player { grid-template-columns: minmax(0, 1fr) min(40%, 470px) minmax(0, 1fr); }
+.detail-player .transport { grid-column: 2; }
+.detail-player .player-actions { grid-column: 3; }
+/* Both directions measure the final bar before animating. Sidebar resizing alone uses its CSS transition. */
+.mac-shell .player-wrapper.transport-morph { transition: none; }
+.returning-cover { position: fixed; pointer-events: none; z-index: 20; object-fit: cover; transform-origin: top left; border-radius: 8px; }
+.mac-shell.now-playing-route .main-shell { bottom: 0; }
+.mac-shell .now-playing-layout { padding-bottom: 0; }
+@media (min-width: 701px) {
+  .mac-shell .now-playing-left { padding-bottom: calc(var(--workspace-bottom) + 22px); }
+}
+/* Render live lyric glyphs all the way to the bottom for the AppKit glass to sample. */
+.mac-shell .lyrics-viewport {
+  mask-image: linear-gradient(transparent, black 10%);
+  scroll-padding-bottom: var(--workspace-bottom);
+}
+.mac-shell .now-playing-details .return-lyric { bottom: var(--workspace-bottom); }
+@media (max-width: 630px) {
+  .mac-shell .player.detail-player { grid-template-columns: minmax(0, 1fr) auto; }
+  .detail-player .transport { grid-column: 1; }
+  .detail-player .player-actions { grid-column: 2; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Resize the real search anchor so that AppKit follows the stretch. A CSS
+     scale alone would leave the specular rim at its old coordinates. */
+  .mac-shell:not(.performance-mode) .search-form { transition: max-width .24s cubic-bezier(.22, .8, .32, 1); }
+  .mac-shell:not(.performance-mode) .search-form:focus-within { max-width: 466px; }
+  .mac-shell:not(.performance-mode) .outgoing-cover { animation: cover-fade .15s ease-out; }
+  .mac-shell:not(.performance-mode) .round-play {
+    transition: transform .22s cubic-bezier(.2, 1.65, .43, 1), background-color .15s;
+  }
+  .mac-shell:not(.performance-mode) .round-play:enabled:active { transform: scale(.9); transition-duration: .08s; }
+  .mac-shell:not(.performance-mode) .round-play svg:not(.player-spinner) { animation: playback-glyph .19s ease-out; }
+  .mac-shell:not(.performance-mode) .like-button { transition: color .15s; }
+  .mac-shell:not(.performance-mode) .like-button svg { transition: fill .15s; }
+  .mac-shell:not(.performance-mode) .like-button[aria-pressed="false"] svg { fill: transparent; }
+  .mac-shell.now-playing-route:not(.performance-mode) :is(.now-playing-meta, .now-playing-details) {
+    animation: detail-arrive .3s ease-out both;
+  }
+  /* The caption starts near the end of the cover flight. Keep the final fade short. */
+  .mac-shell.now-playing-route:not(.performance-mode) .now-playing-meta { animation-duration: .18s; }
+}
+@keyframes cover-fade { from { opacity: 1; } to { opacity: 0; } }
+@keyframes playback-glyph {
+  from { opacity: .55; transform: scale(.75); }
+  68% { opacity: 1; transform: scale(1.06); }
+  to { transform: scale(1); }
+}
+@keyframes detail-arrive {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
 }

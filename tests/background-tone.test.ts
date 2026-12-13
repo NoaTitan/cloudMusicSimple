@@ -70,6 +70,30 @@ test('a surface that spans bright and dark areas is judged by its worst cell', (
   assert.equal(inkForCells([]), 'dark')
 })
 
+test('opening a Mac overlay after scrolling samples the table viewport, never offscreen rows', () => {
+  const rect = (top: number, height: number) => ({ x: 0, y: top, left: 0, top, width: 100, height })
+  let scroll = 0
+  const table = {
+    classList: { contains: (name: string) => ['glass', 'track-table'].includes(name) },
+    dataset: { ink: '' },
+    getBoundingClientRect: () => rect(50 - scroll, 66_000),
+  }
+  const main = { getBoundingClientRect: () => rect(10, 80) }
+  const shell = {
+    classList: { contains: (name: string) => name === 'mac-shell' },
+    getBoundingClientRect: () => rect(0, 100),
+    querySelector: (selector: string) => selector === '#main' ? main : undefined,
+    querySelectorAll: () => [table],
+  } as unknown as HTMLElement
+  // Bright strips on either side of the dark viewport would dominate a 1,000-row sample.
+  const data = new Uint8ClampedArray(100 * 100 * 4).fill(255)
+  for (let i = 10 * 100 * 4; i < 90 * 100 * 4; i += 4) data.fill(0, i, i + 3)
+  for (scroll of [0, 32_000, 65_960]) {
+    applySurfaceTones(shell, { width: 100, height: 100, data }, 0)
+    assert.equal(table.dataset.ink, 'light')
+  }
+})
+
 test('account labels use the visible hero even without a custom wallpaper', () => {
   const element = (x: number, y: number, width: number, height: number) => {
     const getBoundingClientRect = () => ({ x, y, width, height, left: x, top: y })

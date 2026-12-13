@@ -2,7 +2,7 @@ import { defaultSoundQuality, normalizeChorus, type PlayerAction, type PlayMode,
 import { normalizeLyrics } from '../shared/lyrics.ts'
 import { callNeteaseEndpoint, type NeteaseResult } from './netease-client.ts'
 import type { LibraryCacheStore } from './library-cache.ts'
-import { NetworkPlayer, type SoundSource } from './network-player.ts'
+import { NetworkPlayer, type PlaybackListener, type SoundSource } from './network-player.ts'
 import { ServiceError } from './player.ts'
 import { communitySessionFile } from './session-file.ts'
 
@@ -601,6 +601,7 @@ export class CommunityMusic {
   }
 
   playback(queueVersion: string | null) { return this.player.poll(queueVersion) }
+  setPlaybackListener(listener?: PlaybackListener) { this.player.setPlaybackListener(listener) }
   async act(action: PlayerAction, snapshot: boolean) {
     if (action.type === 'heart') return this.startHeart(snapshot)
     if (action.type === 'play' || action.type === 'play-all' || action.type === 'enqueue') await this.ensureTracks(action.ids)

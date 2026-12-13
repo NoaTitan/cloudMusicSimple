@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
-import { emptyPlayback, maxBackgroundBytes, mergePlaybackSnapshot, playbackPosition, type LibraryCache, type Lyrics, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Preferences, type Session, type Song, type SongChorus, type SoundQuality, type TrackList } from '../shared/music'
-import { ApiError, api } from './api'
+import { emptyPlayback, maxBackgroundBytes, mergePlaybackSnapshot, needsPlaybackQueue, playbackPosition, type LibraryCache, type Lyrics, type Playback, type PlaybackPoll, type PlaybackSnapshot, type PlayerAction, type Playlist, type PlaylistDetail, type PlaylistRecommendations, type Preferences, type Session, type Song, type SongChorus, type SoundQuality, type TrackList } from '../shared/music'
+import { PlaybackActions, type PlaybackAction } from './playback-actions'
+import { ApiError, api, readPlaybackState } from './api'
 import { PageCache } from './page-cache'
 import { defaultPreferences, preferencesKey, readPreferences } from './preferences'
 import { mark, markPageSettled, markSessionSettled } from './startup-trace'
@@ -32,6 +33,8 @@ export const useMusic = defineStore('music', () => {
   const likesRevision = ref(0)
   const pendingLikes = new Set<string>()
   const playerBusy = ref(false)
+  const actions = new PlaybackActions()
+  let duringAction: PlaybackPoll | undefined
   const accountBusy = ref(false)
   const background = ref('')
   const backgroundBusy = ref(false)
@@ -143,6 +146,10 @@ export const useMusic = defineStore('music', () => {
 
   function expire() {
     revision++
+    actions.clear()
+    playerBusy.value = false
+    pendingSong.value = null
+    duringAction = undefined
     // The cached library belonged to the session that just ended; seeding it again would show another account.
     libraryCacheSeeded = false
     pages.clear()
@@ -373,6 +380,11 @@ export const useMusic = defineStore('music', () => {
 
   function applyPlaybackSnapshot(next: PlaybackPoll, current = playback.value) {
     if (next.sampledAt < current.sampledAt) return
+    if (needsPlaybackQueue(current, next)) {
+      // A seek can discard the only packet carrying a new queue. Request one full copy.
+      void readPlayback()
+      return
+    }
     if (next.error && next.error !== current.error) playerError.value = next.error
     playback.value = mergePlaybackSnapshot(current, next)
   }
@@ -385,8 +397,10 @@ export const useMusic = defineStore('music', () => {
     if (!visible || !authenticated.value) return true
     if (!unsubscribeDesktopPlayback) {
       unsubscribeDesktopPlayback = desktop.onPlaybackChanged(next => {
-        if (playerBusy.value || sendingControls.has('seek')) return
-        applyPlaybackSnapshot(next)
+        if (!authenticated.value || sendingControls.has('seek')) return
+        // file-loaded can beat the HTTP response even if it was emitted afterwards.
+        if (playerBusy.value) duringAction = next
+        else applyPlaybackSnapshot(next)
       })
     }
     void readPlayback()
@@ -405,18 +419,7 @@ export const useMusic = defineStore('music', () => {
     const playbackVersion = playback.value
     playbackRequest = true
     try {
-      const desktop = window.desktopPlayback
-      if (desktop) {
-        const now = await desktop.getSnapshot()
-        if (version === revision && playbackVersion === playback.value && !playerBusy.value && !sendingControls.has('seek')) {
-          applyPlaybackSnapshot(now, playbackVersion)
-        }
-        return
-      }
-      const endpoint = playbackVersion.queueVersion
-        ? `playback?queueVersion=${encodeURIComponent(playbackVersion.queueVersion)}`
-        : 'playback'
-      const now = await api<PlaybackPoll>(endpoint)
+      const now = await readPlaybackState(playbackVersion)
       // Keep the queue and version together, and discard samples overtaken by user controls.
       if (version === revision && playbackVersion === playback.value && !playerBusy.value && !sendingControls.has('seek')) {
         applyPlaybackSnapshot(now, playbackVersion)
@@ -481,29 +484,48 @@ export const useMusic = defineStore('music', () => {
     return act({ type: 'heart' })
   }
 
-  async function act(action: Exclude<PlayerAction, Control>, song?: Song) {
-    if (playerBusy.value) return false
-    playerBusy.value = true
-    playerError.value = ''
-    pendingSong.value = song ?? previewSong(action) ?? null
-    if (pendingSong.value) queuedControls.delete('seek')
-    const version = revision
+  async function runAction(action: PlaybackAction, latest: () => boolean) {
     try {
       const state = await api<PlaybackSnapshot>('playback', action)
-      if (version !== revision) return false
-      // Actions still return a full queue. Keep its identity when only playback changed.
+      if (!latest()) return false
       playback.value = mergePlaybackSnapshot(playback.value, state)
       if (state.error) playerError.value = state.error
       return true
     } catch (error) {
-      if (version !== revision) return false
+      if (!latest()) return false
       if (error instanceof ApiError && error.code === 'AUTH') expire()
       else playerError.value = error instanceof Error ? error.message : '播放操作失败'
       return false
-    } finally {
-      pendingSong.value = null
-      playerBusy.value = false
     }
+  }
+
+  async function act(action: PlaybackAction, song?: Song) {
+    if (actions.busy && action.type !== 'play' && action.type !== 'play-all' && action.type !== 'select') return false
+    const version = revision
+    playerBusy.value = true
+    playerError.value = ''
+    pendingSong.value = song ?? previewSong(action) ?? null
+    if (pendingSong.value) {
+      queuedControls.delete('seek')
+      // Bound the browser timing buffer to the most recent choice, even during rapid skips.
+      const start = performance.now()
+      const choice = pendingSong.value
+      requestAnimationFrame(() => {
+        if (pendingSong.value !== choice && playback.value.song?.id !== choice.id) return
+        performance.clearMeasures('playback-ui-ms')
+        performance.measure('playback-ui-ms', { start })
+      })
+    }
+    const succeeded = await actions.submit(action, playback.value.queue, runAction)
+    if (version !== revision || actions.busy) return false
+    pendingSong.value = null
+    playerBusy.value = false
+    const event = duringAction
+    duringAction = undefined
+    if (event && (!succeeded || (event.queueVersion === playback.value.queueVersion && event.song?.id === playback.value.song?.id))) {
+      applyPlaybackSnapshot(event)
+    }
+    return succeeded
   }
 
   async function disconnect() {

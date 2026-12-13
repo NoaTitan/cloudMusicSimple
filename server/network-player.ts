@@ -13,6 +13,9 @@ export interface SoundSource {
   trial?: { start: number; end: number }
 }
 
+/** An idle player never creates a timer. Only committed changes wake the desktop bridge. */
+export type PlaybackListener = (state: PlaybackSnapshot) => void
+
 export interface PlayerTransport {
   readonly started: boolean
   send(command: (string | number | boolean)[]): Promise<unknown>
@@ -32,6 +35,14 @@ export class NetworkPlayer {
   private readonly queueLimit: number
   private heart = false
   private extend?: () => Promise<Song[]>
+  private listener?: PlaybackListener
+  private loadStarted?: number
+  // mpv still reports the previous file just after loadfile. Once file-loaded
+  // arrives, a later paused-for-cache must be rechecked by ordinary samples.
+  private awaitingFile = false
+  private expectedEntry?: number
+  private startedEntry?: number
+  private loadingEvents?: MpvEvent[]
 
   constructor(
     resolveSource: (id: string) => Promise<SoundSource>,
@@ -49,6 +60,15 @@ export class NetworkPlayer {
   setPlayMode(mode: PlayMode) {
     this.order.setMode(mode, this.state.index)
     this.apply({ mode })
+  }
+
+  /** Keep transport events and HTTP controls on the same ordered snapshot stream. */
+  setPlaybackListener(listener?: PlaybackListener) {
+    this.listener = listener
+  }
+
+  private notify() {
+    this.listener?.({ ...this.state, sampledAt: Date.now() })
   }
 
   /** Heart mode refills through this callback; it runs inside the player lock. */
@@ -75,10 +95,35 @@ export class NetworkPlayer {
   }
 
   private onEvent(event: MpvEvent) {
-    if (event.event === 'file-loaded') this.apply({ buffering: false })
+    if (!this.state.song || !['start-file', 'file-loaded', 'end-file'].includes(event.event)) return
+    // The last events of the outgoing track may share a socket read with the
+    // loadfile reply. Wait for its entry ID before attributing them to a song.
+    if (this.loadingEvents) {
+      this.loadingEvents.push(event)
+      return
+    }
+    if (event.event === 'start-file') {
+      this.startedEntry = event.playlist_entry_id
+      return
+    }
+    // file-loaded has no ID of its own. mpv associates it with the last start-file.
+    const entry = event.playlist_entry_id ?? this.startedEntry
+    if (this.expectedEntry !== undefined && entry !== undefined && entry !== this.expectedEntry) return
+    if (event.event === 'file-loaded') {
+      this.awaitingFile = false
+      if (this.loadStarted !== undefined) {
+        console.info('[playback] mpv-ms', Math.round(performance.now() - this.loadStarted))
+        this.loadStarted = undefined
+      }
+      this.apply({ buffering: false })
+      this.notify()
+    }
     if (event.event !== 'end-file') return
     if (event.reason === 'error') {
+      this.awaitingFile = false
+      this.loadStarted = undefined
       this.apply({ playing: false, buffering: false, error: '网易云音源未能播放，请重试或切歌' })
+      this.notify()
     }
     if (event.reason === 'eof') {
       const change = this.playbackChange
@@ -90,8 +135,10 @@ export class NetworkPlayer {
         const next = this.order.naturalAdvance(this.state.index)
         if (next >= 0) await this.play(this.state.queue, next)
         else this.apply({ playing: false, buffering: false, position: this.state.duration })
+        this.notify()
       }).catch(() => {
         this.apply({ playing: false, buffering: false, error: '下一首没有可用音源' })
+        this.notify()
       })
     }
   }
@@ -108,6 +155,11 @@ export class NetworkPlayer {
     this.state = { ...emptyPlayback(), mode: this.order.current, queueVersion: randomUUID() }
     this.order.reset(0)
     this.source = undefined
+    this.loadingEvents = undefined
+    this.expectedEntry = this.startedEntry = undefined
+    this.awaitingFile = false
+    this.loadStarted = undefined
+    this.notify()
   }
 
   private run<T>(job: () => Promise<T>): Promise<T> {
@@ -151,9 +203,18 @@ export class NetworkPlayer {
   private async play(queue: Song[], index: number) {
     const song = queue[index]
     if (!song) return
-    const change = ++this.playbackChange
+    const change = this.playbackChange
+    // Only log durations in opt-in diagnostics. Signed URLs and song metadata stay private.
+    const started = process.env.CLOUDMUSIC_PLAYBACK_TIMINGS === '1' ? performance.now() : undefined
     const source = await this.resolveSource(song.id)
     if (change !== this.playbackChange) return
+    // The old stream can finish while the URL is resolving. Invalidate its queued
+    // EOF only when we actually replace it, so a failed request keeps normal advance.
+    ++this.playbackChange
+    if (started !== undefined) {
+      this.loadStarted = performance.now()
+      console.info('[playback] source-ms', Math.round(this.loadStarted - started))
+    }
     const options = source.trial ? `start=${source.trial.start},end=${source.trial.end}` : ''
     const duration = source.trial ? source.trial.end - source.trial.start : song.duration
     this.source = source
@@ -164,10 +225,29 @@ export class NetworkPlayer {
       queue, index, position: 0, duration, mode: this.order.current, heart: this.heart,
       playing: true, buffering: true, sampledAt: Date.now(),
     }
+    await this.replaceStream(source.url, options, true)
+  }
+
+  /** Both quality changes and new songs replace the mpv playlist entry. */
+  private async replaceStream(url: string, options: string, playing: boolean) {
+    const change = this.playbackChange
+    this.awaitingFile = true
+    this.loadingEvents = []
     try {
-      await this.mpv.send(['loadfile', source.url, 'replace', -1, options])
-      await this.mpv.send(['set_property', 'pause', false])
+      const reply = await this.mpv.send(['loadfile', url, 'replace', -1, options])
+      if (change !== this.playbackChange) return
+      // Older transports return no entry ID and continue using ordered events.
+      this.expectedEntry = reply && typeof reply === 'object' && 'playlist_entry_id' in reply
+        && typeof reply.playlist_entry_id === 'number' ? reply.playlist_entry_id : undefined
+      const events = this.loadingEvents
+      this.loadingEvents = undefined
+      for (const event of events) this.onEvent(event)
+      await this.mpv.send(['set_property', 'pause', !playing])
     } catch (error) {
+      if (change !== this.playbackChange) return
+      this.loadingEvents = undefined
+      this.awaitingFile = false
+      this.loadStarted = undefined
       this.apply({ playing: false, buffering: false })
       throw error
     }
@@ -179,6 +259,7 @@ export class NetworkPlayer {
       const { queue, index, playing } = this.state
       const song = queue[index]
       if (!song) return this.read()
+      const change = this.playbackChange
       // Sample mpv directly; cached state.position can lag while the UI interpolates.
       let resumeAt = this.state.position
       if (this.mpv.started && this.state.buffering !== true) {
@@ -187,9 +268,11 @@ export class NetworkPlayer {
           resumeAt = Math.max(0, timePos - (this.source?.trial?.start ?? 0))
         }
       }
-      const change = ++this.playbackChange
+      if (change !== this.playbackChange) return this.read()
       const source = await this.resolveSource(song.id)
       if (change !== this.playbackChange) return this.read()
+      // Quality changes replace the stream too, even though the song stays the same.
+      ++this.playbackChange
       const duration = source.trial ? source.trial.end - source.trial.start : song.duration
       resumeAt = Math.min(Math.max(0, resumeAt), duration)
       // Bake resume into loadfile so playback does not start at 0 before a later seek lands.
@@ -206,14 +289,8 @@ export class NetworkPlayer {
         buffering: true,
         error: undefined,
       })
-      try {
-        await this.mpv.send(['loadfile', source.url, 'replace', -1, options])
-        await this.mpv.send(['set_property', 'pause', !playing])
-        this.apply({ playing, buffering: false, sampledAt: Date.now() })
-      } catch (error) {
-        this.apply({ playing: false, buffering: false })
-        throw error
-      }
+      await this.replaceStream(source.url, options, playing)
+      this.notify()
       return this.read()
     })
   }
@@ -228,7 +305,7 @@ export class NetworkPlayer {
 
   async read(): Promise<PlaybackSnapshot> {
     const current = this.state
-    if (!this.mpv.started || !current.song || current.buffering) return { ...current, sampledAt: Date.now() }
+    if (!this.mpv.started || !current.song || this.awaitingFile) return { ...current, sampledAt: Date.now() }
     const inputs = ['time-pos', 'duration', 'pause', 'paused-for-cache']
     const [position, duration, pause, waiting] = await Promise.all(inputs.map(name =>
       this.mpv.send(['get_property', name]).catch(() => undefined),
@@ -322,7 +399,13 @@ export class NetworkPlayer {
           }
           break
       }
-      return snapshot ? this.read() : { ok: true }
+      if (!snapshot) {
+        this.notify()
+        return { ok: true }
+      }
+      const result = await this.read()
+      this.listener?.(result)
+      return result
     })
   }
 }
