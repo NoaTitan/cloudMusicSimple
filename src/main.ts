@@ -30,6 +30,8 @@ const router = createRouter({
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 router.beforeResolve((to, from) => {
   const switchesPlaybackPage = (to.name === 'now-playing') !== (from.name === 'now-playing')
+  // A root snapshot misses the album thumbnail in the Mac player's separate NSPanel.
+  if (switchesPlaybackPage && window.desktopWindow?.usesCustomTitleBar === false) return
   if (!from.name || !switchesPlaybackPage || document.hidden || typeof document.startViewTransition !== 'function') return
   if (prefersReducedMotion(useMusic(pinia).preferences, reducedMotion.matches)) return
 

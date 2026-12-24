@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PlaybackBridge, playbackPollFor } from '../electron/playback-bridge.ts'
-import { emptyPlayback, type PlaybackPoll, type PlaybackSnapshot, type Song } from '../shared/music.ts'
+import { emptyPlayback, mergePlaybackSnapshot, needsPlaybackQueue, type PlaybackPoll, type PlaybackSnapshot, type Song } from '../shared/music.ts'
 
 const song: Song = {
   id: 'song-1', title: '曲目', artist: '歌手', album: '专辑', duration: 32, availability: 'available',
@@ -106,6 +106,28 @@ test('a new subscriber receives the current full snapshot without another sample
   assert.deepEqual(second.queue, [song])
 })
 
+test('a slow subscription never reopens a hidden or destroyed window or cancels a newer show', async () => {
+  const clock = scheduler()
+  const first = Promise.withResolvers<PlaybackSnapshot>()
+  const sent: number[] = []
+  const bridge = new PlaybackBridge({
+    sample: () => first.promise, scheduler: clock, send: id => sent.push(id),
+  })
+  bridge.setVisible(1, true)
+  const requests = [bridge.subscribe(1), bridge.subscribe(2), bridge.subscribe(3, false)]
+  // Closing a lyrics window or minimizing the main window can beat the mpv reply.
+  bridge.setVisible(1, false)
+  bridge.unsubscribe(2)
+  bridge.setVisible(3, true)
+  first.resolve(snapshot())
+  await Promise.all(requests)
+  sent.length = 0
+  bridge.publish(snapshot({ position: 7 }))
+  assert.deepEqual(sent, [3])
+  bridge.unsubscribe(3)
+  assert.equal(clock.tasks.size, 0)
+})
+
 test('shared samples reuse queue and song objects when only playback changes', async () => {
   const clock = scheduler()
   let position = 0
@@ -166,4 +188,53 @@ test('visible ticks omit queue until the version changes', async () => {
   assert.equal(sent.length, 2)
   assert.deepEqual(sent[1].queue, [{ ...song, id: 'song-2' }])
   assert.equal(sent[1].queueVersion, 'queue-2')
+})
+
+test('a missed full queue never commits an orphaned version and the next full packet repairs it', () => {
+  const original = snapshot({ index: 0 })
+  const replacement = snapshot({ queueVersion: 'replacement', index: 0, queue: [{ ...song, id: 'other' }], song: { ...song, id: 'other' } })
+  const lean = playbackPollFor(replacement, 'replacement')
+  assert.ok(needsPlaybackQueue(original, lean))
+  const missed = mergePlaybackSnapshot(original, lean)
+  assert.equal(missed.queue, original.queue)
+  assert.equal(missed.queueVersion, original.queueVersion)
+  assert.equal(missed.song, original.song)
+  const repaired = mergePlaybackSnapshot(missed, replacement)
+  assert.equal(repaired.queue, replacement.queue)
+  const damaged = { ...repaired, queue: [] }
+  assert.ok(needsPlaybackQueue(damaged, lean))
+  assert.equal(mergePlaybackSnapshot(damaged, replacement).queue, replacement.queue)
+  // A partially restored cache can have the expected length and the wrong song.
+  const mixed = { ...repaired, queue: original.queue }
+  assert.ok(needsPlaybackQueue(mixed, lean))
+  assert.equal(mergePlaybackSnapshot(mixed, replacement).queue, replacement.queue)
+  const stopped = snapshot({ queue: [], song: null, index: -1, queueVersion: 'empty' })
+  assert.equal(needsPlaybackQueue(stopped, playbackPollFor(stopped, 'empty')), false)
+  assert.equal(mergePlaybackSnapshot(repaired, stopped).queue.length, 0)
+})
+
+test('an immediate playback event beats an older in-flight sample without waking hidden windows', async () => {
+  const clock = scheduler()
+  const sent: number[] = []
+  const slow = Promise.withResolvers<PlaybackSnapshot>()
+  const bridge = new PlaybackBridge({
+    scheduler: clock, sample: () => slow.promise,
+    send: id => sent.push(id),
+  })
+  const initial = bridge.subscribe(8, true)
+  bridge.publish(snapshot({ position: 5 }))
+  slow.resolve(snapshot({ position: 2 }))
+  assert.equal((await initial).position, 5)
+  await bridge.subscribe(9, false)
+  bridge.publish(snapshot({ position: 7, playing: true }))
+  assert.deepEqual(sent, [8])
+  assert.equal([...clock.tasks.values()][0].delay, 2200)
+  bridge.setVisible(8, false)
+  bridge.publish(snapshot({ position: 10, playing: true }))
+  assert.equal(bridge.current().position, 10)
+  assert.equal(clock.tasks.size, 0)
+  assert.deepEqual(sent, [8])
+  bridge.close()
+  bridge.publish(snapshot({ position: 12 }))
+  assert.equal(bridge.current().position, 10)
 })

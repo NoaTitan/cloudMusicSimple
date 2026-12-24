@@ -8,6 +8,8 @@ import PlayerBar from './PlayerBar.vue'
 import SidebarPlaylists from './SidebarPlaylists.vue'
 import TitleBar from './TitleBar.vue'
 import type { DesktopWindowState } from './desktop-window'
+import { useOverlayGlass } from './overlay-glass'
+import { useNativeGlass } from './native-glass'
 import { coverBackdrop } from './artwork-url'
 import { afterFirstFrame, mark, markFirstFrame } from './startup-trace'
 import { useMusic } from './store'
@@ -16,7 +18,8 @@ import { accountTextSurfaces, applySurfaceTones, clearSurfaceTones, loadToneImag
 const store = useMusic()
 const usesCustomTitleBar = window.desktopWindow?.usesCustomTitleBar === true
 const macWindow = window.desktopWindow?.usesCustomTitleBar === false ? window.desktopWindow : undefined
-const macWindowState = shallowRef<DesktopWindowState>()
+const desktopState = shallowRef<DesktopWindowState>()
+const macWindowState = computed(() => macWindow ? desktopState.value : undefined)
 let unsubscribeWindowState: (() => void) | undefined
 const route = useRoute()
 const router = useRouter()
@@ -30,8 +33,9 @@ const accountButton = ref<HTMLButtonElement>()
 const accountPanel = ref<HTMLElement>()
 const backgroundInput = ref<HTMLInputElement>()
 const shell = ref<HTMLElement>()
-// The shell starts without glass blur and switches once the first paint is on screen.
-const booting = ref(true)
+// Only Windows and the browser fade CSS blur. The Mac shell uses AppKit or
+// its solid fallback from the first frame, including after a tray restore.
+const booting = ref(!macWindow)
 // The blur fades in right after that first paint; the class lives only as long as the fade.
 const glassFade = ref(false)
 let glassFadeTimer: number | undefined
@@ -56,7 +60,9 @@ const clock = ref(Date.now())
 const qrSeconds = computed(() => Math.max(0, Math.ceil(((store.session.authorization?.expiresAt ?? 0) - clock.value) / 1000)))
 const qrImage = computed(() => qrSeconds.value > 0 && !store.accountBusy ? store.session.authorization?.image : undefined)
 const qrTime = computed(() => `${Math.floor(qrSeconds.value / 60)}:${String(qrSeconds.value % 60).padStart(2, '0')}`)
-const playbackVisible = ref(false)
+const documentVisible = ref(false)
+// On macOS a hidden window can still report document.visibilityState === 'visible'.
+const playbackVisible = computed(() => documentVisible.value && desktopState.value?.visible !== false)
 const advanceClock = computed(() => store.playback.playing && Boolean(store.playback.song) && !store.playback.buffering && !store.pendingSong)
 let qrTicker: number | undefined
 let playbackTicker: number | undefined
@@ -64,7 +70,7 @@ let progressTicker: number | undefined
 let sessionTicker: number | undefined
 
 function syncVisibility() {
-  playbackVisible.value = !document.hidden
+  documentVisible.value = !document.hidden
 }
 
 // mpv advances the queue in the background. Sample immediately when the UI can show it again.
@@ -75,6 +81,9 @@ watch([playbackVisible, () => store.authenticated], ([visible, authenticated]) =
   void store.readPlayback()
   playbackTicker = window.setInterval(() => { void store.readPlayback() }, 2200)
 })
+
+// Only send the selected ID. The desktop window receives its own authoritative audio clock.
+watch(() => store.pendingSong?.id, id => window.desktopPlayback?.setPendingSong?.(id ?? null))
 
 // Both playback surfaces interpolate from the same visible clock.
 watch([playbackVisible, advanceClock], ([visible, advancing]) => {
@@ -135,7 +144,7 @@ function outside(event: PointerEvent) {
 }
 
 function onKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
+  if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
     if (accountOpen.value) accountButton.value?.focus()
     accountOpen.value = false
     navOpen.value = false
@@ -154,7 +163,42 @@ watch([playbackVisible, accountOpen, () => store.session.authorization], ([visib
   qrTicker = window.setInterval(() => { clock.value = Date.now() }, 1000)
 })
 
-const glassSupported = typeof CSS !== 'undefined' && CSS.supports('backdrop-filter', 'blur(1px)') && !window.matchMedia('(prefers-reduced-transparency: reduce)').matches
+const transparencyPreference = window.matchMedia('(prefers-reduced-transparency: reduce)')
+const reduceTransparency = ref(transparencyPreference.matches)
+const glassSupported = typeof CSS !== 'undefined' && CSS.supports('backdrop-filter', 'blur(1px)')
+// The drawer samples the page independently. Opening it must not turn off the
+// transport or reset the underlays that are still visible around it.
+const nativePlayerEnabled = computed(() => Boolean(macWindowState.value?.glassAvailable) &&
+  !store.preferences.performanceMode && !reduceTransparency.value)
+// The transport overlays both routes. Only library surfaces need the wallpaper underlay.
+const nativeGlassEnabled = computed(() => nativePlayerEnabled.value && !immersive.value)
+const { ready: nativeGlassReady, schedule: scheduleGlass, scheduleScroll } = useNativeGlass(shell, nativeGlassEnabled, () => store.background, veil)
+
+const accountAnchor = ref<HTMLElement>()
+const accountTarget = useOverlayGlass(computed(() => accountOpen.value && nativeGlassReady.value && nativeGlassEnabled.value), accountAnchor, accountPanel, () => {
+  accountOpen.value = false
+  void nextTick(() => accountButton.value?.focus())
+})
+const drawerMode = matchMedia('(max-width: 700px)')
+const drawerAnchor = ref<HTMLElement>()
+const sidebar = ref<HTMLElement>()
+const drawerTarget = useOverlayGlass(computed(() => navOpen.value && nativeGlassEnabled.value),
+  drawerAnchor, sidebar, () => { navOpen.value = false }, 'drawer')
+
+function closeDrawer() {
+  navOpen.value = false
+  scheduleGlass()
+}
+watch(navOpen, open => {
+  if (open) accountOpen.value = false
+  scheduleGlass()
+}, { flush: 'post' })
+watch(accountOpen, open => { if (open) navOpen.value = false })
+
+function syncTransparencyPreference() {
+  reduceTransparency.value = transparencyPreference.matches
+  scheduleTone()
+}
 let toneImage: ToneImage | null = null
 let toneUrl = ''
 let toneRequest: Promise<ToneImage | null> | undefined
@@ -175,7 +219,7 @@ function scheduleToneResize() {
 }
 
 function tonesNeeded() {
-  return !immersive.value && !store.preferences.performanceMode && glassSupported
+  return !immersive.value && !store.preferences.performanceMode && !reduceTransparency.value && glassSupported
 }
 
 function syncToneObserver() {
@@ -188,7 +232,10 @@ function syncToneObserver() {
   }
   if (toneObserver) return
   toneObserver = new MutationObserver(records => {
-    if (mutationAffectsTones(records)) scheduleTone()
+    if (mutationAffectsTones(records)) {
+      scheduleTone()
+      if (nativeGlassEnabled.value) scheduleGlass()
+    }
   })
   toneObserver.observe(shell.value, { childList: true, subtree: true })
 }
@@ -220,12 +267,13 @@ function applyTone() {
     if (toneScope) clearSurfaceTones(element)
     toneScope = scope
   }
-  if (scope === 'wallpaper') applySurfaceTones(element, toneImage, veil.value)
-  if (scope === 'account') applySurfaceTones(element, null, 0, accountTextSurfaces)
+  if (scope === 'wallpaper') applySurfaceTones(element, toneImage, veil.value, undefined, accountTarget.value)
+  if (scope === 'account') applySurfaceTones(element, null, 0, accountTextSurfaces, accountTarget.value)
 }
 
 function updateScrolledBackdrop() {
-  // Main list scroll skips tone work; only an open panel above the daily hero needs a recheck.
+  if (nativeGlassEnabled.value) scheduleScroll()
+  // Only an open panel above the daily hero needs to recheck tones while scrolling.
   if (accountOpen.value && route.name === 'daily') scheduleTone()
 }
 
@@ -236,19 +284,22 @@ function updateResizedSidebar(event: TransitionEvent) {
 
 watch([() => store.background, () => store.preferences.backgroundVeil, () => store.preferences.performanceMode, () => store.preferences.sidebarCollapsed], scheduleTone)
 watch([() => store.background, () => store.preferences.performanceMode, immersive], syncToneObserver)
-watch(accountOpen, scheduleTone)
-watch(() => route.fullPath, scheduleTone)
+watch([accountOpen, accountTarget, () => store.session.status, qrImage], scheduleTone)
+watch(() => route.fullPath, () => { scheduleTone(); scheduleGlass() }, { flush: 'post' })
+watch(macWindowState, scheduleGlass, { flush: 'post' })
 
 onMounted(() => {
-  if (macWindow) {
-    // Full-screen traffic lights move to the system's revealable toolbar.
-    unsubscribeWindowState = macWindow.onStateChanged(state => { macWindowState.value = state })
-    void macWindow.getState().then(state => { macWindowState.value ??= state })
+  if (macWindow) drawerMode.addEventListener('change', closeDrawer)
+  if (window.desktopWindow) {
+    // A show event can arrive before the initial state request completes.
+    unsubscribeWindowState = window.desktopWindow.onStateChanged(state => { desktopState.value = state })
+    void window.desktopWindow.getState().then(state => { desktopState.value ??= state })
   }
   void store.loadPreferences()
   void store.loadBackground()
   syncToneObserver()
   window.addEventListener('resize', scheduleToneResize)
+  transparencyPreference.addEventListener('change', syncTransparencyPreference)
   scheduleTone()
   void store.refreshSession()
   document.addEventListener('visibilitychange', syncVisibility)
@@ -257,9 +308,11 @@ onMounted(() => {
   document.addEventListener('keydown', onKey)
   // Two frames put the boot class removal after the frame the window actually shows.
   afterFirstFrame(() => {
-    booting.value = false
-    glassFade.value = true
-    glassFadeTimer = window.setTimeout(() => { glassFade.value = false }, glassFadeMs)
+    if (booting.value) {
+      booting.value = false
+      glassFade.value = true
+      glassFadeTimer = window.setTimeout(() => { glassFade.value = false }, glassFadeMs)
+    }
     mark('first-frame')
     // The shell has painted; only the opening content still has to settle for the idle signal.
     markFirstFrame()
@@ -269,10 +322,12 @@ onBeforeUnmount(() => {
   store.disconnectDesktopPlayback()
   window.clearTimeout(glassFadeTimer)
   unsubscribeWindowState?.()
+  drawerMode.removeEventListener('change', closeDrawer)
   toneObserver?.disconnect()
   toneRequest = undefined
   window.removeEventListener('resize', scheduleToneResize)
   window.clearTimeout(toneResizeTimer)
+  transparencyPreference.removeEventListener('change', syncTransparencyPreference)
   cancelAnimationFrame(toneFrame)
   window.clearInterval(playbackTicker)
   window.clearInterval(progressTicker)
@@ -285,10 +340,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="shell" class="app-shell" :class="{ booting, 'glass-fade': glassFade, 'performance-mode': store.preferences.performanceMode, 'desktop-shell': usesCustomTitleBar, 'mac-shell': macWindow, 'native-full-screen': macWindowState?.fullScreen, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.performanceMode ? 'dark' : 'light') : undefined" :style="shellStyle">
+  <div ref="shell" class="app-shell" :class="{ booting, 'glass-fade': glassFade, 'native-glass': nativeGlassReady && nativeGlassEnabled, 'performance-mode': store.preferences.performanceMode, 'desktop-shell': usesCustomTitleBar, 'mac-shell': macWindow, 'native-full-screen': macWindowState?.fullScreen, 'now-playing-route': immersive, 'sidebar-collapsed': store.preferences.sidebarCollapsed }" :data-ink="immersive ? (store.preferences.performanceMode ? 'dark' : 'light') : undefined" :style="shellStyle">
+    <div v-if="nativeGlassReady && nativeGlassEnabled" class="glass-wallpaper" aria-hidden="true"></div>
     <TitleBar v-if="usesCustomTitleBar" />
     <div v-if="navOpen && !immersive" class="nav-scrim" @click="navOpen = false"></div>
-    <aside v-if="!immersive" id="app-sidebar" class="sidebar glass" :class="{ 'nav-open': navOpen }" @transitionend.self="updateResizedSidebar">
+    <div v-if="navOpen && nativeGlassEnabled" ref="drawerAnchor" class="sidebar nav-open drawer-anchor" aria-hidden="true"></div>
+    <Teleport :to="drawerTarget || 'body'" :disabled="!drawerTarget">
+    <aside v-if="!immersive" id="app-sidebar" ref="sidebar" class="sidebar glass" :class="{ 'nav-open': navOpen }" @transitionend.self="updateResizedSidebar">
       <div class="brand">
         <button class="brand-toggle" type="button" :aria-label="store.preferences.sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'" :aria-expanded="!store.preferences.sidebarCollapsed" aria-controls="app-sidebar" @click="toggleSidebar">
           <span class="brand-mark">
@@ -317,6 +375,7 @@ onBeforeUnmount(() => {
         </div>
       </nav>
     </aside>
+    </Teleport>
 
     <!-- Separate layout instances so route changes do not inherit the sidebar's left transition. -->
     <div :key="immersive ? 'now-playing' : 'library'" class="main-shell">
@@ -332,6 +391,8 @@ onBeforeUnmount(() => {
           <span class="avatar"><img v-if="store.session.profile?.avatar" :src="store.session.profile.avatar" alt="" /><CircleUserRound v-else :size="18" /></span>
           <span>{{ label }}</span><ChevronDown :size="14" />
         </button>
+        <div v-if="accountOpen" ref="accountAnchor" class="account-panel account-anchor" aria-hidden="true"></div>
+        <Teleport :to="accountTarget || 'body'" :disabled="!accountTarget">
         <Transition name="panel-down">
         <div v-if="accountOpen" ref="accountPanel" class="account-panel glass" role="region" aria-label="账号与设置" tabindex="-1">
           <div class="account-title"><Settings2 :size="18" /><strong>账号与设置</strong></div>
@@ -346,7 +407,11 @@ onBeforeUnmount(() => {
           </button>
           <button v-else class="secondary-button" :disabled="store.accountBusy" @click="store.disconnect">退出登录</button>
           <p v-if="store.accountError" class="account-error" role="alert">{{ store.accountError }}</p>
-          <label class="setting performance-setting"><span>性能模式<small>关闭毛玻璃、背景模糊与动态效果</small></span><input type="checkbox" :checked="store.preferences.performanceMode" @change="store.setPreference('performanceMode', ($event.target as HTMLInputElement).checked)" /></label>
+          <label class="setting performance-setting">
+            <span><span id="performance-label">性能模式</span><small id="performance-description">关闭毛玻璃、背景模糊与动态效果</small></span>
+            <input type="checkbox" role="switch" aria-labelledby="performance-label" aria-describedby="performance-description"
+              :checked="store.preferences.performanceMode" @change="store.setPreference('performanceMode', ($event.target as HTMLInputElement).checked)" />
+          </label>
           <div class="setting background-setting">
             <span>自定义背景</span>
             <span class="background-actions">
@@ -359,9 +424,10 @@ onBeforeUnmount(() => {
           <p v-if="store.backgroundError" class="account-error" role="alert">{{ store.backgroundError }}</p>
         </div>
         </Transition>
+        </Teleport>
       </header>
       <main id="main" tabindex="0" @scroll.passive="updateScrolledBackdrop"><RouterView @request-login="openLogin" /></main>
     </div>
-    <PlayerBar />
+    <PlayerBar :native-player="nativePlayerEnabled" :detail="Boolean(macWindow) && immersive" @player-interaction="accountOpen = false; navOpen = false" />
   </div>
 </template>

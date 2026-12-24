@@ -173,6 +173,31 @@ test('an mpv event that lands during a playback sample is never overwritten by t
   assert.equal(state.error, '网易云音源未能播放，请重试或切歌')
 })
 
+test('a cache pause after file-loaded resumes on the next sample without a second file-loaded event', async () => {
+  let emit: (event: MpvEvent) => void = () => {}
+  let waiting = true
+  const player = new NetworkPlayer(async () => ({ url: 'https://m701.music.126.net/fixture.mp3' }), event => {
+    emit = event
+    return {
+      started: true,
+      async send(command) {
+        if (command[0] === 'get_property') {
+          return { 'time-pos': waiting ? 4 : 6, duration: 32, pause: false, 'paused-for-cache': waiting }[String(command[1])]
+        }
+      },
+      close() {},
+    }
+  })
+  await player.act({ type: 'play-all', ids: [songs[0].id] }, new Map([[songs[0].id, songs[0]]]), true)
+  assert.equal((await player.read()).position, 0)
+  emit({ event: 'file-loaded' })
+  assert.equal((await player.read()).buffering, true)
+  waiting = false
+  const next = await player.read()
+  assert.equal(next.buffering, false)
+  assert.equal(next.position, 6)
+})
+
 test('like requests send the string flag the community module expects', () => {
   assert.deepEqual(likeParams('347230', '42', true), { id: '347230', uid: '42', like: 'true' })
   assert.deepEqual(likeParams('347230', '42', false), { id: '347230', uid: '42', like: 'false' })
@@ -580,6 +605,78 @@ test('a queue change during an mpv sample returns the new queue with its version
   assert.deepEqual(after.queue?.map(song => song.id), ids.slice(0, 2))
 })
 
+for (const action of ['select', 'reload'] as const) {
+  test(`an EOF from the previous stream during ${action} resolution cannot skip the replacement`, async () => {
+    const catalog = new Map(songs.map(song => [song.id, song]))
+    const resolving = Promise.withResolvers<void>()
+    const ready = Promise.withResolvers<void>()
+    let emit: (event: MpvEvent) => void = () => {}
+    let attempts = 0
+    const player = new NetworkPlayer(async () => {
+      if (++attempts === 2) {
+        resolving.resolve()
+        await ready.promise
+      }
+      return { url: 'https://m701.music.126.net/fixture.mp3' }
+    }, event => {
+      emit = event
+      return { started: true, async send() {}, close() {} }
+    })
+    await player.act({ type: 'play-all', ids }, catalog, false)
+    emit({ event: 'file-loaded' })
+    const replacement = action === 'select'
+      ? player.act({ type: 'select', index: 1 }, catalog, false)
+      : player.reloadCurrent()
+    await resolving.promise
+    emit({ event: 'end-file', reason: 'eof' })
+    ready.resolve()
+    await replacement
+    // Let the EOF job queued behind the source request run before checking the result.
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal((await player.read()).index, action === 'select' ? 1 : 0)
+    assert.equal(attempts, 2)
+  })
+}
+
+test('late events for a replaced mpv entry cannot finish, fail or skip the selected track', async () => {
+  const catalog = new Map(songs.map(song => [song.id, song]))
+  let emit: (event: MpvEvent) => void = () => {}
+  let entry = 0
+  const player = new NetworkPlayer(async () => ({ url: 'fixture' }), event => {
+    emit = event
+    return {
+      started: true,
+      async send(command) {
+        if (command[0] !== 'loadfile') return
+        // mpv can deliver both events and the command reply in a single IPC read.
+        if (++entry === 1) emit({ event: 'start-file', playlist_entry_id: 1 })
+        if (entry === 2) {
+          emit({ event: 'file-loaded' })
+          emit({ event: 'end-file', reason: 'eof', playlist_entry_id: 1 })
+        }
+        return { playlist_entry_id: entry }
+      },
+      close() {},
+    }
+  })
+  await player.act({ type: 'play-all', ids }, catalog, false)
+  await player.act({ type: 'select', index: 1 }, catalog, false)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(entry, 2)
+  assert.equal((await player.read()).buffering, true)
+  emit({ event: 'start-file', playlist_entry_id: 2 })
+  emit({ event: 'end-file', reason: 'error', playlist_entry_id: 1 })
+  emit({ event: 'file-loaded' })
+  const current = await player.read()
+  assert.equal(current.index, 1)
+  assert.equal(current.playing, true)
+  assert.equal(current.buffering, false)
+  assert.equal(current.error, undefined)
+  emit({ event: 'end-file', reason: 'eof', playlist_entry_id: 2 })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal((await player.read()).index, 2)
+})
+
 test('sound quality values accept the supported stream levels only', () => {
   assert.equal(parseSoundQuality('exhigh'), 'exhigh')
   assert.equal(parseSoundQuality('jymaster'), 'jymaster')
@@ -964,4 +1061,19 @@ test('playback requests accept whole lists and queue positions, and reject malfo
   await assert.rejects(readAction(request({ type: 'select', index: 1.5 })), invalid)
   await assert.rejects(readAction(request({ type: 'play', ids: Array.from({ length: 5001 }, (_, index) => String(index + 1)) })),
     (error: unknown) => error instanceof ServiceError && error.status === 413)
+})
+
+test('desktop playback events publish controls and mpv readiness without polling for every sample', async () => {
+  const { player, catalog, emit } = createPlayer()
+  const events: string[] = []
+  player.setPlaybackListener(state => events.push([state.song?.id, state.buffering, state.queue.length].join('/')))
+  await player.act({ type: 'play', ids: [songs[0].id] }, catalog, true)
+  emit({ event: 'file-loaded' })
+  await player.poll(null)
+  assert.deepEqual(events, [songs[0].id + '/true/1', songs[0].id + '/false/1'])
+  player.reset()
+  assert.equal(events.at(-1), '//0')
+  player.setPlaybackListener(undefined)
+  player.reset()
+  assert.equal(events.length, 3)
 })

@@ -6,6 +6,7 @@ import DesktopLyricLine from './DesktopLyricLine.vue'
 import {
   emptyPlayback,
   mergePlaybackSnapshot,
+  needsPlaybackQueue,
   playbackPosition,
   type DesktopLyricsState,
   type Lyrics,
@@ -15,8 +16,9 @@ import {
   type Preferences,
 } from '../shared/music'
 import { PageCache } from './page-cache'
+import { useLyricSong } from './lyric-song'
 import { preferencesKey, readPreferences } from './preferences'
-import { api } from './api'
+import { api, readPlaybackState } from './api'
 
 const playback = shallowRef<PlaybackSnapshot>({ ...emptyPlayback(), queueVersion: '' })
 const lyrics = shallowRef<Lyrics>()
@@ -47,6 +49,7 @@ let toolbarHideTimer: number | undefined
 let unsubscribe: (() => void) | undefined
 let unsubscribeHover: (() => void) | undefined
 let unsubscribePlayback: (() => void) | undefined
+let unsubscribePreview: (() => void) | undefined
 let lyricRequest = 0
 let loadingTimer: number | undefined
 let sizeObserver: ResizeObserver | undefined
@@ -56,9 +59,10 @@ let playbackRevision = 0
 let resizeFrame = 0
 let resizeStart: { pointerId: number; screenX: number; screenY: number; width: number; height: number } | undefined
 
-const position = computed(() => playbackPosition(playback.value, clock.value))
+const pendingSongId = ref<string>()
+const position = computed(() => playbackPosition(playback.value, clock.value, Boolean(pendingSongId.value)))
 const song = computed(() => playback.value.song)
-const songId = computed(() => song.value?.id)
+const songId = useLyricSong(() => pendingSongId.value, () => song.value?.id)
 const activeIndex = computed(() => {
   const value = lyrics.value
   if (!value?.lines.length) return -1
@@ -67,11 +71,11 @@ const activeIndex = computed(() => {
 })
 const currentLine = computed(() => activeIndex.value >= 0 ? lyrics.value?.lines[activeIndex.value] : undefined)
 const hasTranslation = computed(() => Boolean(lyrics.value?.lines.some(line => line.translation)))
-const advanceClock = computed(() => pageVisible.value && playback.value.playing && Boolean(song.value)
+const advanceClock = computed(() => pageVisible.value && !pendingSongId.value && playback.value.playing && Boolean(song.value)
   && lyrics.value?.timed === true && playback.value.buffering !== true)
 const statusText = computed(() => {
   switch (lyricState.value) {
-    case 'idle': return '尚未播放'
+    case 'idle': return pendingSongId.value ? '' : '尚未播放'
     case 'loading': return '正在加载歌词…'
     case 'error': return '歌词加载失败'
     case 'ready': return lyrics.value?.lines.length ? '' : '暂无歌词'
@@ -162,23 +166,25 @@ function startClock() {
 
 function applyPlaybackSnapshot(next: PlaybackPoll) {
   if (controlBusy.value || next.sampledAt < playback.value.sampledAt) return
+  if (needsPlaybackQueue(playback.value, next)) {
+    // Only the renderer that missed the transfer needs a full queue.
+    void pollPlayback()
+    return
+  }
   playback.value = mergePlaybackSnapshot(playback.value, next)
   syncClock()
 }
 
 async function pollPlayback() {
   // Browser previews retain HTTP polling; Electron windows use the shared main-process bridge.
-  if (window.desktopPlayback || controlBusy.value || polling) return
+  if (controlBusy.value || polling) return
   polling = true
   const revision = playbackRevision
-  const version = playback.value.queueVersion
   try {
-    const endpoint = version ? `playback?queueVersion=${encodeURIComponent(version)}` : 'playback'
-    const next = await api<PlaybackPoll>(endpoint)
+    const next = await readPlaybackState(playback.value)
     // A control response is newer than any poll that started before it.
     if (revision !== playbackRevision) return
-    playback.value = mergePlaybackSnapshot(playback.value, next)
-    syncClock()
+    applyPlaybackSnapshot(next)
   } catch { /* Keep the last valid playback state while the local service reconnects. */ }
   finally { polling = false }
 }
@@ -309,12 +315,13 @@ onMounted(async () => {
     scheduleToolbarHide()
   }
   document.addEventListener('visibilitychange', syncVisibility)
-  syncVisibility()
   const playbackDesktop = window.desktopPlayback
+  // Register before reporting visibility so a selection made during startup cannot be lost.
+  unsubscribePreview = playbackDesktop?.onPendingSong?.(id => { pendingSongId.value = id ?? undefined })
+  syncVisibility()
   if (playbackDesktop) {
     unsubscribePlayback = playbackDesktop.onPlaybackChanged(applyPlaybackSnapshot)
-    try { applyPlaybackSnapshot(await playbackDesktop.getSnapshot()) }
-    catch { /* The next shared sample retries if the native bridge is temporarily unavailable. */ }
+    void pollPlayback()
   } else {
     void pollPlayback()
     pollTimer = window.setInterval(() => { void pollPlayback() }, 2200)
@@ -331,6 +338,7 @@ onBeforeUnmount(() => {
   unsubscribe?.()
   unsubscribeHover?.()
   unsubscribePlayback?.()
+  unsubscribePreview?.()
   window.desktopPlayback?.setVisible(false)
   clearToolbarHideTimer()
   window.clearInterval(pollTimer)

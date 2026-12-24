@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { DesktopLyricsState, PlaybackPoll, PlaybackSnapshot } from '../shared/music'
 import type { DesktopWindowState } from '../src/desktop-window'
+import type { OverlayKind, OverlayGlassBounds, GlassLayout } from '../shared/window-glass'
 
 // Startup timing stays a one-way message: the main process owns the flag, the file and the clock.
 contextBridge.exposeInMainWorld('startupTrace', {
@@ -19,6 +20,8 @@ contextBridge.exposeInMainWorld('desktopWindow', {
   toggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
   close: () => ipcRenderer.send('window:close'),
   getState: () => ipcRenderer.invoke('window:get-state') as Promise<DesktopWindowState>,
+  positionOverlay: (kind: OverlayKind, bounds: OverlayGlassBounds | null) => ipcRenderer.invoke('window:position-overlay', kind, bounds) as Promise<boolean>,
+  setGlass: (layout: GlassLayout | null) => ipcRenderer.invoke('window:set-glass', layout) as Promise<boolean>,
   onStateChanged: (listener: (state: DesktopWindowState) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, state: DesktopWindowState) => listener(state)
     ipcRenderer.on('window:state-changed', handler)
@@ -29,6 +32,12 @@ contextBridge.exposeInMainWorld('desktopWindow', {
 contextBridge.exposeInMainWorld('desktopPlayback', {
   getSnapshot: () => ipcRenderer.invoke('desktop-playback:get-snapshot') as Promise<PlaybackSnapshot>,
   setVisible: (visible: boolean) => ipcRenderer.send('desktop-playback:set-visible', visible),
+  setPendingSong: (id: string | null) => ipcRenderer.send('desktop-playback:pending', id),
+  onPendingSong: (listener: (id: string | null) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, id: string | null) => listener(id)
+    ipcRenderer.on('desktop-playback:pending', handler)
+    return () => ipcRenderer.removeListener('desktop-playback:pending', handler)
+  },
   // Steady-state ticks may omit queue when queueVersion is unchanged; merge on the renderer.
   onPlaybackChanged: (listener: (snapshot: PlaybackPoll) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, snapshot: PlaybackPoll) => listener(snapshot)
